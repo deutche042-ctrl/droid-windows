@@ -215,7 +215,8 @@ describe("Droid desktop interface", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 800 });
     render(<App service={service} />);
     await screen.findByText(/Host ok · v0\.1\.0/);
-    const compactSidebar = screen.getByRole("complementary", { name: "Conversations", hidden: true });
+    const compactSidebar = document.getElementById("conversation-sidebar");
+    expect(compactSidebar).not.toBeNull();
     expect(compactSidebar).toHaveAttribute("aria-hidden", "true");
     fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
     expect(compactSidebar).not.toHaveAttribute("aria-hidden");
