@@ -222,8 +222,10 @@ notes. The only persistence in the app for this page is the Linux files themselv
 only recognizes LF-style frontmatter: if `text` starts with `"---\n"`, finds the next `"\n---\n"`;
 returns `text.substring(0, end + 5)` (the closing delimiter included) as `head`, and the rest with
 leading `\n` trimmed as body; otherwise `"" to text`. A malformed/unterminated frontmatter is
-treated as body. (For a Windows port, files inside the Linux rootfs still use LF; if any Windows
-tooling rewrites them with CRLF, this parser would treat the whole file as body — see §7.)
+treated as body. (For the Windows port, the canonical memory files under
+`%LOCALAPPDATA%\Droid\agent\home\.claude\...` must stay LF; if any Windows tooling rewrites them
+with CRLF, this parser would treat the whole file as body — see §7 and
+`docs/architecture/memory_compatibility.md`.)
 
 ### 1.5 Reading (`Backend.read`, `HostBackend.memory`)
 
