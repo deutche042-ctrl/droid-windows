@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v3.json
+# CodeRabbit configuration (V3) for deutche042-ctrl/droid-windows.
+#
+# Verified against the official V3 schema and reference on 2026-12-20
+# (docs/audit/windows_platform_ci.md:272-412). V3 treats unknown, misspelled, or
+# moved keys as errors, so keep this file to documented V3 keys. The V2
+# `reviews.path_instructions` key is not valid in V3: project-specific review
+# instructions live in `.coderabbit/instructions/*.md` with `id` and `paths`
+# front matter instead (docs/audit/windows_platform_ci.md:305-343,397-407).
+# Auto-approval stays disabled: every pull request needs human approval.
+
+version: 3
+language: en-US
+inheritance: false
+
+reviews:
+  behavior:
+    profile: chill
+    path_filters:
+      - "**/*"
+      - "!**/node_modules/**"
+      - "!**/target/**"
+      - "!**/dist/**"
+      - "!**/package-lock.json"
+      - "!**/Cargo.lock"
+      - "!**/resources/**"
+      - "!**/pi-runtime/node/**"
+    auto_approvals:
+      enabled: false
+    code_guidelines:
+      enabled: true
+    security_risk_instructions: |
+      Public GPL-3.0 Windows desktop app (Tauri 2, Rust host, React/WebView2,
+      bundled Node/Pi agent runtime, broker-owned cua-driver GUI automation).
+      Treat as high risk: permission or approval bypasses (Full Access used as
+      elevation, UAC bypass or automation, skipping mandatory foreground
+      approval, cua-driver unrestricted/yolo mode); credential leaks (keys
+      outside Windows Credential Manager/DPAPI, keys in JSON/argv/logs/agent
+      env, unredacted errors); shell execution or generic fs/shell capabilities
+      exposed to the webview or agent pages; cua-driver path, pipe, manifest,
+      policy, or approval env exposed to the agent; unsandboxed or orphaned
+      child processes; non-atomic or destructive data writes; bundled
+      AGPL/non-commercial/proprietary components (cua-perception, Pocket TTS,
+      Claude Code); unpinned downloads or CI secrets exposure. See
+      WINDOWS_ARCHITECTURE.md sections 7, 9, 14 and LICENSING_REPORT.md.
+    merge_risk_instructions: |
+      Droid for Windows is a documentation-only Phase 0 repository with a
+      planned Tauri 2 + Rust + React Windows port. Follow the project-specific
+      rules in `.coderabbit/instructions/*.md`.
+      Higher risk: changes touching security or permission boundaries
+      (Full Access vs Ask, UAC, credentials, CUA broker and foreground
+      approval), Windows process management (Job Objects, pipes, spawning,
+      termination), CUA background/foreground behavior, data persistence
+      formats, atomic writes or migrations, bundled runtime staging
+      (Node/Pi/cua-driver pins and hashes), CI workflow permissions/triggers/
+      action pins, or licensing boundaries. Also higher risk when a behavior
+      change lacks a regression test or when docs claim a build, test, or CUA
+      GUI verification that could not have run on the hosted windows-2025
+      runner (WINDOWS_ARCHITECTURE.md sections 14-15).
+      Lower risk: typo fixes and clarity-only edits to Phase 0 Markdown that do
+      not change stated facts, requirements, security rules, or cited evidence.
+  auto_review:
+    enabled: true
+    drafts: false
+    incremental_review: true
+    base_branches:
+      - "main"
+  output:
+    review_info: true
+    review_details: false
+  tools:
+    actionlint:
+      enabled: true
+    clippy:
+      enabled: true
+    eslint:
+      enabled: true
+    gitleaks:
+      enabled: true
+    markdownlint:
+      enabled: true
+    osvScanner:
+      enabled: true
+    psscriptanalyzer:
+      enabled: true
+    yamllint:
+      enabled: true
+
+fun:
+  tone_instructions: "Be precise and evidence-based. Cite file paths and flag security, permission, process, CUA, persistence, resource, UI, accessibility, error-handling, and regression risks."

@@ -1,0 +1,64 @@
+---
+id: security-permissions
+paths:
+  - "**/*"
+---
+
+Review every change against the Droid security and permission boundaries
+(`WINDOWS_ARCHITECTURE.md` sections 7, 9, 14; `docs/audit/permissions_settings.md`;
+`docs/audit/cua_integration.md`). Flag any violation as high severity.
+
+- **Public repository:** `deutche042-ctrl/droid-windows` is public with secret
+  scanning push protection enabled (`docs/audit/starting_state.md:281,297`).
+  Block any diff that adds API keys, tokens, credentials, real provider keys,
+  personal data, conversation data, private screenshots, or local configuration.
+  Examples and tests must use synthetic values only.
+- **Credential boundary:** provider keys belong in Windows Credential Manager or
+  DPAPI-protected files (`%LOCALAPPDATA%\Droid\secrets\`). Keys may be handed to
+  the agent only through the child environment (`DROID_PROVIDER_API_KEY`), never
+  in `settings.json`, conversations, `later.json`, `provider.json`, per-run
+  `models.json`, argv, logs, audit logs, crash dumps, UI persistence, or error
+  text. `provider.json` holds a key reference or has-key flag, never the key.
+  Removing a provider or app data deletes the credential entries; deleting a
+  chat does not (`WINDOWS_ARCHITECTURE.md:145,255-315,550-556`).
+- **Permission model:** Full Access suppresses routine Droid prompts only for
+  non-foreground, low-risk, in-manifest background actions. It must not widen
+  the CUA manifest/policy, enable `unrestricted` mode, bypass UAC, or skip
+  foreground approval. Ask mode pauses state-changing calls and defaults to
+  deny on timeout or close. Emitting a fake UAC dialog or attempting to automate
+  the secure desktop is a blocker (`WINDOWS_ARCHITECTURE.md:398-409,550-556`).
+- **UAC and privilege:** one standard-user process tree. No admin manifest,
+  Windows service, privileged helper, stored admin token, `runas` reuse,
+  Highest-level scheduled task, or Android self-grant ported as silent
+  elevation. A genuinely administrative operation is an explicit user action
+  through the standard Windows UAC prompt; cancellation is reported as failure
+  and never retried through another channel (`WINDOWS_ARCHITECTURE.md:540-542`;
+  `docs/audit/permissions_settings.md:14-21,383-397`).
+- **CUA broker ownership:** the Rust broker is the only owner of the
+  `cua-driver` daemon, manifest, policy, pipe, approvals, and stop/Take Control.
+  Keep the driver off `PATH` and outside the agent workspace; never expose the
+  pipe name, manifest/policy paths, or broker environment to Pi or the agent.
+  Gate or deny agent shell commands that reference the driver or pipe. Never
+  bundle `cua-perception` or run the upstream `install.ps1`
+  (`WINDOWS_ARCHITECTURE.md:374-421`; `docs/audit/cua_integration.md:39-40`).
+- **Webview/IPC boundaries:** the frontend talks to Rust only through typed,
+  validated commands/events. Do not expose shell, filesystem, credentials, raw
+  process control, or the CUA pipe to the UI webview, and do not register
+  generic shell/fs Tauri plugins. Agent pages must be isolated from the UI
+  profile with their own WebView2 environment, synthetic origin, CSP, exact
+  origin/tap-grace checks, and path-traversal protection
+  (`WINDOWS_ARCHITECTURE.md:194-195,212,535-555`;
+  `docs/audit/permissions_settings.md:113,288-292`).
+- **Network:** HTTPS by default; plain HTTP only for localhost/private LAN with
+  URL validation, manual redirect allowlist, response caps, same-origin
+  Authorization drop, key redaction, and SHA-256 verification for downloads.
+  CUA telemetry is disabled and the CUA HTTP listener stays off
+  (`WINDOWS_ARCHITECTURE.md:219,545`).
+- **Licensing boundary:** keep the project GPL-3.0 and preserve GPL notices,
+  fork attribution, and third-party notices. Do not bundle `cua-perception`
+  (AGPL-3.0-only), Pocket TTS (non-commercial), Claude Code (proprietary), the
+  device-specific Google Sans Flex font, or Android `proot`/`talloc`
+  (`WINDOWS_ARCHITECTURE.md:521,548`; `docs/audit/licensing.md:249-270`;
+  `LICENSING_REPORT.md`). Flag license or bundled-component changes.
+- Treat model output, tool arguments, screen content, and agent-written code as
+  untrusted; assume prompt injection is possible (`WINDOWS_ARCHITECTURE.md:539`).
