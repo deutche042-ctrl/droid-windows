@@ -92,22 +92,9 @@ test("provider helper reports network and malformed response failures", async ()
 });
 
 test("provider helper aborts oversized streaming responses at the 4 MB cap", async () => {
-  let sent = 0;
   const server = http.createServer((request, response) => {
     response.writeHead(200, { "content-type": "application/json" });
-    const chunk = Buffer.alloc(64 * 1024, 0x61);
-    const timer = setInterval(() => {
-      if (sent >= 6 * 1024 * 1024) {
-        clearInterval(timer);
-        response.end();
-        return;
-      }
-      sent += chunk.byteLength;
-      if (!response.write(chunk)) {
-        response.once("drain", () => {});
-      }
-    }, 1);
-    response.on("close", () => clearInterval(timer));
+    response.end(Buffer.alloc(5 * 1024 * 1024, 0x61));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -116,7 +103,8 @@ test("provider helper aborts oversized streaming responses at the 4 MB cap", asy
     assert.equal(result.parsed.ok, false);
     assert.match(result.parsed.error, /4 MB/i);
   } finally {
-    server.close();
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 

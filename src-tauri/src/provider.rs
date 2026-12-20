@@ -221,12 +221,17 @@ pub fn validate_base_url(raw: &str, has_key: bool) -> Result<(), String> {
         return Ok(());
     }
     if has_key {
-        return Err("Plain HTTP is not allowed when an API key is supplied; use HTTPS.".to_string());
+        return Err(
+            "Plain HTTP is not allowed when an API key is supplied; use HTTPS.".to_string(),
+        );
     }
     if host_is_loopback(&host) {
         Ok(())
     } else {
-        Err("Plain HTTP is allowed only for credential-free localhost provider requests.".to_string())
+        Err(
+            "Plain HTTP is allowed only for credential-free localhost provider requests."
+                .to_string(),
+        )
     }
 }
 
@@ -674,10 +679,7 @@ mod tests {
         let root = temp_root("transaction");
         let store = store_at(&root);
         let first = store
-            .commit(
-                sample_config("https://origin-a.example.com/v1"),
-                None,
-            )
+            .commit(sample_config("https://origin-a.example.com/v1"), None)
             .expect("first commit");
         assert_eq!(first.credential_file, None);
         assert!(store.load_record().expect("load").is_some());
@@ -695,17 +697,11 @@ mod tests {
         );
 
         let third = store
-            .commit(
-                sample_config("https://origin-a.example.com/v1"),
-                None,
-            )
+            .commit(sample_config("https://origin-a.example.com/v1"), None)
             .expect("preserve key");
         assert_eq!(third.credential_file, second.credential_file);
 
-        let rejected = store.commit(
-            sample_config("https://origin-b.example.com/v1"),
-            None,
-        );
+        let rejected = store.commit(sample_config("https://origin-b.example.com/v1"), None);
         assert!(rejected.is_err());
         assert_eq!(
             store
@@ -736,7 +732,10 @@ mod tests {
             )
             .expect("clear key");
         assert_eq!(fifth.credential_file, None);
-        assert_eq!(store.load_credential(&fifth).expect("load credential"), None);
+        assert_eq!(
+            store.load_credential(&fifth).expect("load credential"),
+            None
+        );
 
         let _ = fs::remove_dir_all(root);
     }

@@ -603,7 +603,11 @@ mod tests {
             updated_at: now_iso(),
             pinned: None,
         };
-        fs::write(&path, serde_json::to_vec(&vec![conversation]).expect("json")).expect("write");
+        fs::write(
+            &path,
+            serde_json::to_vec(&vec![conversation]).expect("json"),
+        )
+        .expect("write");
         let store = Store::load(path.clone());
         let recovered = store.get("conv").expect("conversation");
         assert_eq!(recovered.messages[0].status, "error");

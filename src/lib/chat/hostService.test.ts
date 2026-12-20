@@ -95,8 +95,9 @@ describe("host-backed ChatService", () => {
   it("registers the event listener before invoking chat_send_message", async () => {
     const resolvers: Array<(stop: () => void) => void> = [];
     listenMock.mockImplementation(
-      () =>
+      (_event: string, handler: (event: { payload: unknown }) => void) =>
         new Promise<() => void>((resolve) => {
+          eventHandler = handler;
           resolvers.push(resolve);
         }),
     );

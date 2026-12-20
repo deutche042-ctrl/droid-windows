@@ -76,7 +76,8 @@ where
     if write_result.is_err() {
         return Err("Unable to write the temporary data file.".to_string());
     }
-    let staged = fs::read(&temp).map_err(|_| "Unable to validate the staged data file.".to_string())?;
+    let staged =
+        fs::read(&temp).map_err(|_| "Unable to validate the staged data file.".to_string())?;
     if staged != bytes {
         return Err("Staged data validation failed.".to_string());
     }

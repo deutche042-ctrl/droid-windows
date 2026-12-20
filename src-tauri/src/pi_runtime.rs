@@ -691,7 +691,9 @@ impl PiRuntime {
         inner.store.update_message(conversation_id, message.clone());
         if let Err(save_error) = inner.store.save() {
             logging::log_event("error", "store.save_failed", &save_error);
-            message.error = Some(format!("{error} (Unable to save the conversation: {save_error})"));
+            message.error = Some(format!(
+                "{error} (Unable to save the conversation: {save_error})"
+            ));
             inner.store.update_message(conversation_id, message.clone());
         }
         let handle = inner.app_handle.clone();
@@ -782,10 +784,9 @@ impl PiRuntime {
             attachments: None,
             error: None,
         };
-        inner.store.append_messages(
-            &input.conversation_id,
-            &[user_message, assistant_message],
-        )?;
+        inner
+            .store
+            .append_messages(&input.conversation_id, &[user_message, assistant_message])?;
 
         let run_dir = inner
             .paths
@@ -818,7 +819,12 @@ impl PiRuntime {
         if let Err(error) = setup_result {
             let _ = fs::remove_dir_all(&run_dir);
             drop(inner);
-            self.finalize_early_error(&run_id, &input.conversation_id, &assistant_message_id, &error);
+            self.finalize_early_error(
+                &run_id,
+                &input.conversation_id,
+                &assistant_message_id,
+                &error,
+            );
             return Err(error);
         }
 
@@ -1155,7 +1161,9 @@ impl PiRuntime {
                 message.text = assistant_text.clone();
                 message.status = status.to_string();
                 message.error = error_message.clone();
-                inner.store.update_message(&conversation_id, message.clone());
+                inner
+                    .store
+                    .update_message(&conversation_id, message.clone());
                 if let Err(error) = inner.store.save() {
                     logging::log_event("error", "store.save_failed", &error);
                     let save_message = format!("Unable to save the conversation: {error}");
@@ -1163,7 +1171,9 @@ impl PiRuntime {
                     error_message = Some(save_message.clone());
                     message.status = "error".to_string();
                     message.error = Some(save_message);
-                    inner.store.update_message(&conversation_id, message.clone());
+                    inner
+                        .store
+                        .update_message(&conversation_id, message.clone());
                 }
                 final_message = Some(message);
             }
@@ -1184,10 +1194,7 @@ impl PiRuntime {
         let _ = fs::remove_dir_all(&run_dir);
 
         if let Some(message) = &final_message {
-            emit_payload(
-                &handle,
-                message_event(&run_id, &conversation_id, message),
-            );
+            emit_payload(&handle, message_event(&run_id, &conversation_id, message));
         }
         if let Some(error) = &error_message {
             emit_payload(&handle, error_event(&run_id, &conversation_id, error));
@@ -1305,11 +1312,7 @@ mod tests {
             .join("pi-coding-agent");
         fs::create_dir_all(pi_dir.join("dist").join("bundle")).expect("pi dir");
         fs::write(resources.join("node").join("node.exe"), b"stub").expect("node");
-        fs::write(
-            pi_dir.join("dist").join("bundle").join("cli.js"),
-            b"stub",
-        )
-        .expect("cli");
+        fs::write(pi_dir.join("dist").join("bundle").join("cli.js"), b"stub").expect("cli");
         fs::write(pi_dir.join("package.json"), r#"{"version":"1.10.0"}"#).expect("package");
         fs::write(resources.join("adapter").join("adapter.js"), b"stub").expect("adapter");
         fs::write(resources.join("adapter").join("provider.js"), b"stub").expect("provider");
@@ -1392,7 +1395,12 @@ mod tests {
         let resources = root.join("resources");
         stage_resources(&resources);
         let local = root.join("local");
-        let stale = local.join("Droid").join("agent").join("pi").join("runs").join("stale-run");
+        let stale = local
+            .join("Droid")
+            .join("agent")
+            .join("pi")
+            .join("runs")
+            .join("stale-run");
         fs::create_dir_all(&stale).expect("stale");
         fs::write(stale.join("models.json"), b"{}").expect("file");
         let paths = RuntimePaths::new(&resources, &local);
