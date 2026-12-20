@@ -134,6 +134,12 @@ if (process.env.MOCK_PI_MODE === "close-stdin") {
   } catch {
     // fd 0 may already be closed.
   }
+  try {
+    process.stdin.on("error", () => {});
+    process.stdin.destroy();
+  } catch {
+    // stdin may already be closed.
+  }
   setInterval(() => {}, 1000);
 } else {
   let buffer = "";

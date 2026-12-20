@@ -38,7 +38,19 @@ function runAdapter(args, prompt, options = {}) {
       resolve({ code, stderr, events: parseEvents(stdout), raw: stdout });
     });
   });
-  child.stdin.write(`${JSON.stringify({ type: "prompt", message: prompt })}\n`);
+  const promptLine = `${JSON.stringify({ type: "prompt", message: prompt })}\n`;
+  if (typeof options.promptDelayMs === "number" && options.promptDelayMs > 0) {
+    const timer = setTimeout(() => {
+      try {
+        child.stdin.write(promptLine);
+      } catch {
+        // The adapter may have already exited.
+      }
+    }, options.promptDelayMs);
+    child.once("close", () => clearTimeout(timer));
+  } else {
+    child.stdin.write(promptLine);
+  }
   return { child, done };
 }
 
@@ -155,8 +167,10 @@ test("adapter stall watchdog aborts a silent turn and reports failure", async ()
 });
 
 test("adapter handles a closed Pi stdin channel without crashing", { timeout: 15000 }, async () => {
-  const largePrompt = `hello ${"x".repeat(512 * 1024)}`;
-  const result = await runAdapter([], largePrompt, { env: { MOCK_PI_MODE: "close-stdin" } }).done;
+  const result = await runAdapter([], "hello", {
+    env: { MOCK_PI_MODE: "close-stdin" },
+    promptDelayMs: 1000,
+  }).done;
   const final = result.events[result.events.length - 1];
   assert.equal(final.type, "done");
   assert.equal(final.ok, false);
