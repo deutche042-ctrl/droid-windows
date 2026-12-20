@@ -85,6 +85,7 @@ export function Sidebar({
     }
     const getFocusable = (): HTMLElement[] =>
       Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    const opener = openerRef?.current;
     const first = getFocusable()[0];
     first?.focus();
 
@@ -111,7 +112,6 @@ export function Sidebar({
     node.addEventListener("keydown", handleKeyDown);
     return () => {
       node.removeEventListener("keydown", handleKeyDown);
-      const opener = openerRef?.current;
       if (opener !== null && opener !== undefined) {
         opener.focus();
       }

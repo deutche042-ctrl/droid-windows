@@ -504,6 +504,7 @@ describe("Droid desktop interface", () => {
     render(<App service={service} />);
     await screen.findByRole("button", { name: /Alpha planning/ });
     await selectConversation("Alpha planning");
+    await screen.findByRole("article", { name: "Droid message" });
 
     const list = document.querySelector(".message-list");
     expect(list).toBeInstanceOf(HTMLElement);
@@ -729,7 +730,7 @@ describe("Droid desktop interface", () => {
     await waitFor(() => expect(state.cancelCalls).toContain("conv-alpha"));
     expect(await screen.findByText(/Stopped before the message was accepted/)).toBeInTheDocument();
     expect(textarea).toHaveValue("Unaccepted draft");
-    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(document.querySelector(".attachment-list--composer")?.textContent).toContain("notes.txt");
     await act(async () => pending.resolve());
   });
 
@@ -768,10 +769,11 @@ describe("Droid desktop interface", () => {
     render(<App service={service} />);
     await screen.findByRole("button", { name: /Alpha planning/ });
     await selectConversation("Alpha planning");
+    const main = screen.getByRole("main");
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
     fireEvent.change(textarea, { target: { value: "First run" } });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(await screen.findByText("stream 1")).toBeInTheDocument();
+    expect(await within(main).findByText("stream 1")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
     await waitFor(() => expect(cancelMock).toHaveBeenCalledWith("conv-alpha"));
@@ -788,7 +790,7 @@ describe("Droid desktop interface", () => {
     fireEvent.change(textarea, { target: { value: "Second run" } });
     fireEvent.keyDown(textarea, { key: "Enter" });
     await waitFor(() => expect(state.sendCalls).toHaveLength(2));
-    expect(await screen.findByText("stream 2 complete")).toBeInTheDocument();
+    expect(await within(main).findByText("stream 2 complete")).toBeInTheDocument();
     expect(screen.getAllByText("Stopped")).toHaveLength(1);
   });
 
@@ -820,16 +822,17 @@ describe("Droid desktop interface", () => {
     render(<App service={service} />);
     await screen.findByRole("button", { name: /Alpha planning/ });
     await selectConversation("Alpha planning");
+    const main = screen.getByRole("main");
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
     fireEvent.change(textarea, { target: { value: "Keep tracking" } });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(await screen.findByText("Still running")).toBeInTheDocument();
+    expect(await within(main).findByText("Still running")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
     expect(await screen.findByText("cancel rejected")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Stop generating" })).toBeInTheDocument();
     await act(async () => pending.resolve());
-    expect(await screen.findByText("Still running done")).toBeInTheDocument();
+    expect(await within(main).findByText("Still running done")).toBeInTheDocument();
   });
 
   it("reports clipboard failures and clears the error after a successful retry", async () => {
