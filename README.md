@@ -4,11 +4,12 @@ Native Windows desktop port of **Droid**, the Android personal-agent app. The An
 
 ## Project status
 
-**Phase 0 documents remain the design baseline. The Phase 1 Windows application foundation now exists on branch `phase-1/windows-foundation`.**
+**Phase 0 documents remain the design baseline. The Phase 1 foundation is merged into `main`; Phase 2 Droid interface and core chat is implemented on branch `phase-2/droid-interface-chat` (pending review).**
 
 - The Phase 1 foundation is a Tauri 2 shell with a React/TypeScript frontend and Rust host (`src/`, `src-tauri/`, `package.json`, and lockfiles) providing window configuration, typed IPC commands, startup and window-lifecycle logging, redacted rotating logs, and unit tests. See [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md).
-- It does **not** include chat, the Pi Agent runtime, persistence, CUA, or feature parity. Every stack choice, module, file path, and behavior described in the Phase 0 documents beyond what `docs/implementation/phase-1-foundation.md` records remains a **design target** validated by static audit against the Android source and official documentation, not implemented or observed.
-- `.github/workflows/ci.yml` `Repository checks (Phase 0 baseline)` and `Detect Windows app sources` jobs run on every pull request and push to `main`. Because Phase 1 app sources exist, `detect_app` reports `app=true` and the gated frontend, Rust, security, and dependency-review jobs run; `build_windows_x64` still requires the bundled Pi runtime prerequisites (`detect_app.outputs.runtime == 'true'`, Phase 4) and verifies the staged `resources/pi-runtime/` files before building, so it remains skipped until then (`ci.yml:2-16,54-146,343-390`). On commit `77961baeb9c82de8cd9f893c548041ed1e77406f`, GitHub Actions run [50595219028](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50595219028) reports all required jobs succeeded and the NSIS installer job skipped; see [Verification status](#verification-status) and [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md).
+- Phase 2 adds the Droid desktop shell (responsive sidebar, conversation list/search, top bar, theme tokens, accessibility/keyboard behavior), core chat UI (message rendering, Markdown/code blocks, copy actions, streaming/stop/error states, composer with Enter/Shift+Enter and attachment metadata UI) and an explicit typed `ChatService` runtime boundary. The production service reports "runtime not connected" rather than fabricating replies; a deterministic fixture preview is development-only and visibly labelled. See [docs/implementation/phase-2-interface-chat.md](docs/implementation/phase-2-interface-chat.md).
+- It does **not** include the Pi Agent runtime, live AI responses, persistence, CUA, voice, or full feature parity. Every stack choice, module, file path, and behavior described in the Phase 0 documents beyond what the Phase 1/2 implementation records cover remains a **design target** validated by static audit against the Android source and official documentation, not implemented or observed.
+- `.github/workflows/ci.yml` `Repository checks (Phase 0 baseline)` and `Detect Windows app sources` jobs run on every pull request and push to `main`. Because Phase 1 app sources exist, `detect_app` reports `app=true` and the gated frontend, Rust, security, and dependency-review jobs run; `build_windows_x64` still requires the bundled Pi runtime prerequisites (`detect_app.outputs.runtime == 'true'`, Phase 4) and verifies the staged `resources/pi-runtime/` files before building, so it remains skipped until then (`ci.yml:2-16,54-146,343-390`). The Phase 1 foundation on `main` was merged from PR #2 (`229a2d6e6a3c9b3cc6a8018f556a0bec208d2c96`); Phase 2 CI evidence is recorded under [Verification status](#verification-status) and [docs/implementation/phase-2-interface-chat.md](docs/implementation/phase-2-interface-chat.md).
 
 ## Planned product direction
 
@@ -36,6 +37,7 @@ These are validated design targets, not implemented features:
 Implementation record:
 
 - [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md) — Phase 1 foundation scope, file map, CI verification evidence (commit `77961baeb9c82de8cd9f893c548041ed1e77406f`, run `50595219028`), explicit not-verified items, and mapping to `WINDOWS_ARCHITECTURE.md`.
+- [docs/implementation/phase-2-interface-chat.md](docs/implementation/phase-2-interface-chat.md) — Phase 2 Droid desktop shell/core chat scope, typed `ChatService` boundary, file map, tests, limitations, and verification record.
 
 Additional architecture contracts:
 
@@ -54,10 +56,11 @@ Repository setup files:
 
 ## Repository layout
 
-The Phase 1+ layout is defined in `WINDOWS_ARCHITECTURE.md:172-188`. In the Phase 1 foundation, `src/` and `src-tauri/` exist along with the frontend and Rust build/test configuration and lockfiles; `pi-runtime/`, `assets/`, `scripts/`, and `resources/` do not exist yet.
+The Phase 1+ layout is defined in `WINDOWS_ARCHITECTURE.md:172-188`. In the Phase 1 foundation and Phase 2 interface work, `src/` and `src-tauri/` exist along with the frontend and Rust build/test configuration and lockfiles; `pi-runtime/`, `assets/`, `scripts/`, and `resources/` do not exist yet.
 
 ```text
-src/                          React + TypeScript UI foundation (shell, components, typed IPC bridge, theme, tests)
+src/                          React + TypeScript UI (Droid desktop shell, chat components, sidebar, hooks,
+                              typed IPC bridge, ChatService boundary, theme, tests)
 src-tauri/                    Rust host: foundation has IPC commands, logging, and lifecycle hooks; planned AgentHost,
                               Pi runtime manager, storage, providers, credentials, CUA broker, native tools,
                               notifications/scheduler/tray modules are not yet created
@@ -68,7 +71,7 @@ scripts/                      Build-time staging/tooling (planned; not created y
 resources/                    Generated/bundled runtime files placed into Tauri resources at build time (planned; not created yet)
 .github/workflows/ci.yml      CI baseline (exists)
 docs/audit/                   Phase 0 audit notes (exists)
-docs/implementation/          Phase 1 implementation records (exists)
+docs/implementation/          Phase 1 and Phase 2 implementation records (exists)
 .coderabbit/                  CodeRabbit V3 review instructions (exists)
 ```
 
@@ -94,7 +97,11 @@ No local development toolchain is required to work on this repository:
 
 ## Verification status
 
+**Phase 2 interface and core chat (branch `phase-2/droid-interface-chat`, PR #3):** Code commit `4c4b528fe8553efd05929631c7f7b510d9265c94` passed GitHub Actions run [50618225966](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50618225966) with `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` all successful; `Build Windows x64 NSIS installer` remained skipped because bundled Pi runtime prerequisites do not exist yet (Phase 4). The PR description records the final documentation commit's own GitHub Actions run. The production chat service is explicitly unavailable until Phase 3; no fake AI replies are claimed. See [docs/implementation/phase-2-interface-chat.md](docs/implementation/phase-2-interface-chat.md).
+
 **Phase 1 foundation (branch `phase-1/windows-foundation`, commit `77961baeb9c82de8cd9f893c548041ed1e77406f`):** GitHub Actions run [50595219028](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50595219028) reports these jobs succeeded: `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Dependency review (pull requests)`, `Security and dependency checks`, and `Rust fmt, clippy and tests`. `Build Windows x64 NSIS installer` was skipped, as expected, because the bundled Pi runtime prerequisites do not exist yet (Phase 4). Only job conclusions are recorded here; test counts and detailed output are not claimed. See [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md).
+
+**Not verified for Phase 2:** local builds, lint, typecheck, and tests were intentionally not run; no NSIS installer was built; there is no real GUI or WebDriver test; no Pi runtime, live AI chat, persistence, voice, or CUA implementation exists yet; CodeRabbit review and user approval remain separate gates (`docs/implementation/phase-2-interface-chat.md`).
 
 **Not verified for Phase 1:** local builds, lint, typecheck, and tests were intentionally not run in this workflow; no NSIS installer was built; there is no real GUI or WebDriver test; no CodeRabbit review of the Phase 1 changes is awaited or claimed in this workflow; and there is no Pi runtime, chat, persistence, or CUA implementation yet (`docs/implementation/phase-1-foundation.md`).
 

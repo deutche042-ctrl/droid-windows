@@ -188,6 +188,8 @@ resources/                    Generated/bundled runtime files placed into Tauri 
 
 Exact folders are a proposal; the boundaries and contracts below are the architectural commitment. `pi-runtime/node/` and `resources/` contents are build outputs and must not be committed (the repo is public; no downloaded binaries in git).
 
+**Phase 2 implementation note:** `src/` now contains the Droid desktop shell and core chat components (`src/components/`, `src/hooks/`, `src/lib/chat/`). `src/lib/chat/types.ts` defines the typed `ChatService` boundary; `src/lib/chat/chatService.ts` currently supplies an explicit unavailable production service (no fabricated replies) and an opt-in development fixture preview. The Phase 3 Pi runtime adapter implements the same `ChatService` contract instead of replacing the UI. No shell/filesystem Tauri plugins or additional Tauri capabilities were added in Phase 2 (`docs/implementation/phase-2-interface-chat.md`).
+
 ### 5.2 Component responsibilities and allowed dependencies
 
 | Module | Responsibility | Must not | Evidence / contract |
