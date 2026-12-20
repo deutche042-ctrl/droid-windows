@@ -2,8 +2,10 @@
 //!
 //! Data lives under `%LOCALAPPDATA%\Droid` (or a test-provided root) and is
 //! written with Windows-safe temp-file flush + replace via `atomic_file`.
-//! The full Phase 4 persistence surface and Android conversation-format
-//! import are intentionally out of scope for Phase 3.
+//! The current product uses this Windows-native conversation persistence
+//! behavior only. Android-exported conversation JSON import is explicitly out
+//! of current Windows product scope: not implemented or supported, not
+//! scheduled for any future phase, and with no committed delivery date.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

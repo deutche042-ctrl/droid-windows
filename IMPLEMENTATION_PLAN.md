@@ -676,7 +676,7 @@ Coherent PRs (e.g., `phase-6/cua-broker`, `phase-6/approvals-stop-take-control`,
 - Settings parity: theme, language (decide/ship 15-locale subset or all from Android string resources), speak, home page ("Your day from me"), know/instructions, voice match (if kept), share, setup, about/licenses, delete-all chats, update check/banner (OD-02), permission & approval live screen; home daily chat (`home_chat`, `home_asked`), "Not now" (`not_now` capped 200), compact conversation, chat share/export, search, coming up (`docs/audit/permissions_settings.md:168-215`; `WINDOWS_FEATURE_PARITY.md:287,326-332,393`).
 - Windows-native replacements: single-instance/Open-with/drag-drop/second-instance activation; OS date/time formats and 12/24 h; OS clipboard; focus/keyboard behavior; window title/size persistence; app icons in chat rows (record Windows app/process identity or letter tile; `docs/audit/ui_navigation_chat.md:1226-1256`).
 - Accessibility completion: keyboard shortcuts, focus, screen-reader labels, high-contrast, reduced-motion, zoom/DPI; `ACC-01…ACC-06` (`WINDOWS_FEATURE_PARITY.md:378-383`).
-- Optional: Android `conversations.json` import if requested (OD-13 default: not implemented until requested; `PORTING_DECISIONS.md:515`).
+- Explicitly out of current Windows product scope: Android-exported `conversations.json` import is not implemented or supported, is not scheduled for Phase 4 or any future phase, and has no committed delivery date. It may be reconsidered after a month or more at the product owner's discretion, or permanently omitted (OD-13; `PORTING_DECISIONS.md`).
 - Update check: user-initiated/open-link behavior until signing/updater decision (OD-02); do not implement auto-update keys/paths before decision.
 
 ### Acceptance criteria
@@ -837,7 +837,7 @@ Decisions are tracked in `PORTING_DECISIONS.md:499-516`; this plan assigns the r
 | OD-10 | Fate of `droid look` and Watch-specific surfaces | Phase 6/7 | Live Workspace replaces Watch; `look` offscreen render + lint if cheap, else dropped |
 | OD-11 | MSI installer and cloud VM provider/budget | Phase 1/8 | NSIS only; cloud VM on demand with approved cost cap |
 | OD-12 | CodeQL and Dependabot adoption | Phase 2 | Not enabled in Phase 0; enable when app code lands |
-| OD-13 | Importing Android `conversations.json` | Phase 7 if requested | Not implemented until requested |
+| OD-13 | Importing Android `conversations.json` | Not scheduled (out of current scope) | Explicit product-owner scope decision: not implemented or supported, no committed phase/date; optional future reconsideration only |
 | OD-14 | Legal review of GPL notices, Apache NOTICE, model licenses | Before release (Phase 8) | Carry notices; exclude flagged components; consult before adding |
 
 ---

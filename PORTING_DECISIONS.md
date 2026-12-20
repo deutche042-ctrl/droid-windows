@@ -309,7 +309,7 @@ No build, test, lint, package manager, installer, Windows API call, or external 
 **Consequences.**
 - The Rust host owns all storage writes; the frontend never touches the filesystem directly (ADR-002).
 - An interrupted run is marked "Interrupted" on next load, matching Android (`docs/audit/agent_sessions_providers.md:663-665`).
-- Importing an existing Android `conversations.json` is possible in principle because the schema is preserved, but it is not part of the Phase 0 baseline (OD-13).
+- Importing Android-exported `conversations.json` is explicitly out of current Windows product scope: not implemented or supported, not scheduled for Phase 4 or any future phase, and with no committed delivery date; it may be reconsidered after a month or more at the product owner's discretion, or permanently omitted (OD-13).
 - Exact file paths and directory names beyond the `%LOCALAPPDATA%\Droid` data root and `%APPDATA%\Droid\settings.json` are owned by `WINDOWS_ARCHITECTURE.md`; this ADR fixes the roots, formats, and credential rules.
 
 ---
@@ -538,7 +538,7 @@ No build, test, lint, package manager, installer, Windows API call, or external 
 | OD-10 | Fate of `droid look` and Watch-specific surfaces on Windows | No hidden Android display; Live Workspace covers user viewing | `look` reimplemented as offscreen render + lint if cheap, otherwise dropped; Watch replaced by Live Workspace | Phase 6/7 (`docs/audit/memory_pages_voice_notifications.md:847`; `docs/audit/cua_integration.md:406-420`) |
 | OD-11 | MSI installer and Cloud VM provider/budget for interactive acceptance tests | VBSCRIPT on runner unverified; VM pricing not captured | NSIS only; cloud VM chosen on demand with a cost cap approved before spending | Phase 1/8 (`docs/audit/windows_platform_ci.md:176, 427, 429`) |
 | OD-12 | CodeQL and Dependabot adoption | Recommended by audit, not yet in `ci.yml` | Not enabled in Phase 0; enable when app code lands | Phase 2 (`docs/audit/windows_platform_ci.md:220`) |
-| OD-13 | Importing an existing Android `conversations.json` | Schema is preserved, so import is possible; not requested yet | Not implemented until requested | Phase 7 (`docs/audit/agent_sessions_providers.md:626-666`) |
+| OD-13 | Importing an existing Android `conversations.json` | Explicit product-owner scope decision: not part of the current Windows product scope; the Windows application uses its existing Windows-native conversation persistence behavior only | Not implemented or supported; Android-exported JSON import is intentionally excluded from the current release; optional future product-owner reconsideration after a month or more, or permanent omission | Not scheduled (no committed phase/date; `docs/audit/agent_sessions_providers.md:626-666`) |
 | OD-14 | Legal review of GPL notice hygiene, Apache NOTICE coverage, and any future model licenses | Out of scope for engineering; flagged by audit | Carry notices, exclude flagged components, consult before adding | Before release (`docs/audit/licensing.md:249-260, 272-279`) |
 
 ---
