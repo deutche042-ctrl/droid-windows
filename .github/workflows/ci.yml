@@ -1,0 +1,428 @@
+# Droid for Windows — CI baseline (Phase 0)
+#
+# Phase 0 has no Windows application code yet. `repo_checks` and `detect_app`
+# always run and pass on the documentation-only repository; every app job is
+# gated behind `detect_app.outputs.app == 'true'` so nothing here fabricates an
+# app build or test result. See WINDOWS_ARCHITECTURE.md §15 for the CI contract
+# the Phase 1+ application must satisfy.
+#
+# Security posture:
+# - Triggers are pull_request, push, schedule and workflow_dispatch only.
+#   No pull-request-target trigger is used anywhere.
+# - Top-level permissions are read-only; no secrets are referenced.
+# - Checkout uses persist-credentials: false.
+# - All actions are pinned to full commit SHAs with version comments (resolved
+#   2026-12-20), and all runners are pinned to windows-2025.
+# - All dependency installs use lockfiles (npm ci / cargo --locked).
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Weekly dependency and security re-check against the default branch.
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  # Single Node version for frontend tooling, CI, and the bundled Pi runtime.
+  # Pi 1.10.0 requires Node >= 22.19.0 (docs/audit/windows_platform_ci.md:19,
+  # 90, 129); 26.15.1 is the LTS selected in WINDOWS_ARCHITECTURE.md §8.
+  NODE_VERSION: "26.15.1"
+  # Tauri 2.13.1 declares rust-version = "1.92" (audit
+  # docs/audit/windows_platform_ci.md:165); keep this aligned with the
+  # src-tauri/rust-toolchain.toml added in Phase 2.
+  RUST_TOOLCHAIN: "1.92.0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  repo_checks:
+    name: Repository checks (Phase 0 baseline)
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify Phase 0 documents and workflow invariants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $required = @(
+            'README.md',
+            'WINDOWS_ARCHITECTURE.md',
+            'WINDOWS_FEATURE_PARITY.md',
+            'DROID_DESIGN_SYSTEM.md',
+            'ANDROID_FEATURE_INVENTORY.md', 'PORTING_DECISIONS.md', 'CUA_INTEGRATION_ASSESSMENT.md', 'LICENSING_REPORT.md', 'IMPLEMENTATION_PLAN.md',
+            'docs/audit/android_architecture.md',
+            'docs/audit/agent_sessions_providers.md',
+            'docs/audit/cua_integration.md',
+            'docs/audit/design_assets.md',
+            'docs/audit/github_bootstrap.md',
+            'docs/audit/licensing.md',
+            'docs/audit/memory_pages_voice_notifications.md',
+            'docs/audit/permissions_settings.md',
+            'docs/audit/starting_state.md',
+            'docs/audit/ui_navigation_chat.md',
+            'docs/audit/windows_platform_ci.md',
+            'docs/architecture/permission_model.md',
+            'docs/architecture/desktop_control_manager.md',
+            'docs/architecture/memory_compatibility.md',
+            'docs/security/repository_protection.md',
+            '.github/workflows/ci.yml'
+          )
+
+          foreach ($file in $required) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+              throw "Missing required Phase 0 file: $file"
+            }
+            if ((Get-Item -LiteralPath $file).Length -le 0) {
+              throw "Required Phase 0 file is empty: $file"
+            }
+          }
+
+          $ci = Get-Content -Raw -LiteralPath '.github/workflows/ci.yml'
+          # Build the forbidden strings at runtime so this check does not match
+          # its own source text.
+          $forbiddenTrigger = 'pull_request' + '_target'
+          $forbiddenRunner = 'windows' + '-latest'
+          if ($ci -match [regex]::Escape($forbiddenTrigger)) {
+            throw "CI must not use $forbiddenTrigger with untrusted pull request code."
+          }
+          if ($ci -match [regex]::Escape($forbiddenRunner)) {
+            throw "CI must pin windows-2025 instead of $forbiddenRunner."
+          }
+          if ($ci -notmatch 'contents:\s*read') {
+            throw 'CI must declare least-privilege contents: read permissions.'
+          }
+
+          Write-Host 'Phase 0 repository checks passed.'
+
+  detect_app:
+    name: Detect Windows app sources
+    runs-on: windows-2025
+    timeout-minutes: 5
+    outputs: { app: "${{ steps.detect.outputs.app }}", runtime: "${{ steps.detect.outputs.runtime }}" }
+    # `app` gates frontend/rust/security; `runtime` additionally gates build_windows_x64 (Phase 4 bundled Pi runtime).
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Detect app prerequisites
+        id: detect
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $required = @(
+            'package.json',
+            'package-lock.json',
+            'src-tauri/Cargo.toml',
+            'src-tauri/Cargo.lock',
+            'src-tauri/tauri.conf.json'
+          )
+          $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }); $runtimeRequired = @('pi-runtime/package.json', 'pi-runtime/package-lock.json', 'scripts/stage-pi-runtime.ps1')
+          $present = $missing.Count -eq 0; $runtime = @($runtimeRequired | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -eq 0
+          "app=$($present.ToString().ToLowerInvariant())`nruntime=$($runtime.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          if ($present) {
+            Write-Host ('Windows app sources detected; app jobs will run. Bundled Pi runtime prerequisites present: ' + $runtime.ToString().ToLowerInvariant() + '.')
+          } else {
+            Write-Host ('Windows app sources not present yet (Phase 0); skipping app jobs. Missing: ' + ($missing -join ', '))
+          }
+
+  frontend:
+    name: Frontend lint, typecheck and unit tests
+    needs: detect_app
+    if: needs.detect_app.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies from lockfile
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Lint (ESLint)
+        shell: pwsh
+        run: |
+          npm run lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Typecheck (tsc --noEmit)
+        shell: pwsh
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Unit tests (Vitest single run)
+        shell: pwsh
+        run: |
+          npm run test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Production frontend build
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rust:
+    name: Rust fmt, clippy and tests
+    needs: detect_app
+    if: needs.detect_app.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js for the frontend build scripts
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies from lockfile
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build frontend assets required by Tauri build scripts
+        shell: pwsh
+        run: |
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, pinned 2026-12-20
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Check formatting (rustfmt)
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clippy (warnings denied)
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rust tests
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  security:
+    name: Security and dependency checks
+    needs: detect_app
+    if: needs.detect_app.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Audit frontend dependencies (npm audit)
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm audit --audit-level=high
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Audit bundled Pi runtime dependencies when a lockfile exists
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'pi-runtime/package-lock.json' -PathType Leaf) {
+            npm ci --prefix pi-runtime --omit=dev --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            npm audit --prefix pi-runtime --audit-level=high --omit=dev
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host 'pi-runtime/package-lock.json is not present yet (pre-Phase 4); skipping Pi runtime audit.'
+          }
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, pinned 2026-12-20
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Install cargo-audit and cargo-deny
+        shell: pwsh
+        run: |
+          cargo install --locked cargo-audit cargo-deny
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Audit Rust dependencies (cargo audit)
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          cargo audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check Rust licenses, bans and sources (cargo deny)
+        shell: pwsh
+        working-directory: src-tauri
+        run: |
+          if (-not (Test-Path -LiteralPath 'deny.toml' -PathType Leaf)) {
+            throw 'src-tauri/deny.toml is required for cargo deny check.'
+          }
+          cargo deny check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  dependency_review:
+    name: Dependency review (pull requests)
+    needs: detect_app
+    if: github.event_name == 'pull_request' && needs.detect_app.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Review dependency changes in the pull request
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  build_windows_x64:
+    name: Build Windows x64 NSIS installer
+    needs: [detect_app, frontend, rust, security]
+    if: needs.detect_app.outputs.app == 'true' && needs.detect_app.outputs.runtime == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, pinned 2026-12-20
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies from lockfile
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage bundled Pi runtime and verify required resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath 'pi-runtime/package.json' -PathType Leaf)) { throw 'pi-runtime/package.json is missing.' }
+          if (-not (Test-Path -LiteralPath 'pi-runtime/package-lock.json' -PathType Leaf)) { throw 'pi-runtime/package-lock.json is missing.' }
+          if (-not (Test-Path -LiteralPath 'scripts/stage-pi-runtime.ps1' -PathType Leaf)) { throw 'scripts/stage-pi-runtime.ps1 is missing.' }
+          & pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File './scripts/stage-pi-runtime.ps1'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $requiredRuntime = @('resources/pi-runtime/node/node.exe', 'resources/pi-runtime/node_modules/@earendil-works/pi-coding-agent/package.json', 'resources/pi-runtime/adapter/adapter.js')
+          $missingRuntime = @($requiredRuntime | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
+          if ($missingRuntime.Count -gt 0) { throw ('Bundled runtime resources missing after staging: ' + ($missingRuntime -join ', ')) }
+          Write-Host 'Bundled Pi runtime staged and verified.'
+
+      - name: Build Tauri app and NSIS installer (x86_64-pc-windows-msvc)
+        shell: pwsh
+        run: |
+          & '.\node_modules\.bin\tauri.cmd' build --target x86_64-pc-windows-msvc --bundles nsis --ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect installer and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installers = @(
+            Get-ChildItem -LiteralPath 'src-tauri/target' -Recurse -File -Filter '*-setup.exe' -ErrorAction SilentlyContinue |
+              Where-Object { $_.DirectoryName -match 'release\\bundle\\nsis$' }
+          )
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one NSIS setup executable under src-tauri/target/**/release/bundle/nsis, found $($installers.Count)."
+          }
+          New-Item -ItemType Directory -Path 'artifacts' -Force | Out-Null
+          $installer = $installers[0]
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path 'artifacts' $installer.Name) -Force
+          Set-Content -LiteralPath 'artifacts/SHA256SUMS.txt' -Value ("$hash  $($installer.Name)") -Encoding utf8
+          Write-Host ("Installer: {0}  SHA-256: {1}" -f $installer.Name, $hash)
+
+      - name: Upload NSIS installer and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: droid-windows-x64-nsis
+          path: |
+            artifacts/*.exe
+            artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

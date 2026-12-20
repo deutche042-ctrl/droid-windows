@@ -1,0 +1,90 @@
+# Droid for Windows - repository ignore rules.
+#
+# Intentionally tracked (do not ignore): docs/, docs/audit/, .github/,
+# .coderabbit/, .coderabbit.yaml, required root documents, package-lock.json,
+# pi-runtime/package-lock.json, src-tauri/Cargo.lock, and pi-runtime/package.json.
+# Lockfiles are committed and enforced by npm ci / cargo --locked
+# (docs/audit/windows_platform_ci.md:230; .github/workflows/ci.yml:132-138).
+
+# --- Node / frontend ---
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+.pnpm-store/
+.yarn/
+dist/
+dist-ssr/
+.vite/
+coverage/
+.nyc_output/
+*.tsbuildinfo
+.eslintcache
+.vitest/
+test-results/
+playwright-report/
+
+# --- Tauri / Rust ---
+target/
+src-tauri/target/
+src-tauri/gen/
+.tauri/
+**/*.rs.bk
+
+# --- Build, packaging, and staged runtime outputs ---
+# pi-runtime/node/ and resources/ are build outputs and must not be committed;
+# the repository is public and downloaded binaries do not belong in Git
+# (WINDOWS_ARCHITECTURE.md:188).
+artifacts/
+resources/
+pi-runtime/node/
+pi-runtime/node_modules/
+pi-runtime/.staging/
+*.msi
+*-setup.exe
+
+# --- Logs, caches, and temporary files ---
+*.log
+logs/
+.cache/
+tmp/
+temp/
+*.tmp
+*.temp
+
+# --- Secrets, environment, and local configuration ---
+.env
+.env.*
+!.env.example
+*.local
+local.settings.json
+secrets/
+credentials/
+*.secret
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+auth.json
+.vscode/
+.idea/
+*.code-workspace
+.claude/settings.local.json
+.ccode/
+
+# --- OS files ---
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
