@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::credentials;
 
 pub const PI_PROVIDER_ID: &str = "droid-custom";
-pub const THINKING_LEVELS: [&str; 7] = [
-    "off", "minimal", "low", "medium", "high", "xhigh", "max",
-];
+pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 pub const PROVIDER_APIS: [&str; 2] = ["openai-completions", "openai-responses"];
 pub const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
 pub const DEFAULT_MAX_TOKENS: u32 = 16_384;
@@ -35,7 +33,10 @@ fn default_thinking_level() -> String {
 }
 
 fn default_thinking_levels() -> Vec<String> {
-    THINKING_LEVELS.iter().map(|level| level.to_string()).collect()
+    THINKING_LEVELS
+        .iter()
+        .map(|level| level.to_string())
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,13 +201,23 @@ pub fn validate_provider(config: &ProviderConfig, has_key: bool) -> Result<(), S
         return Err("Context window must be between 1,024 and 10,000,000.".to_string());
     }
     if config.max_tokens == 0 || config.max_tokens > config.context_window {
-        return Err("Maximum output tokens must be positive and not exceed the context window.".to_string());
+        return Err(
+            "Maximum output tokens must be positive and not exceed the context window.".to_string(),
+        );
     }
     if config.thinking_levels.is_empty() || !valid_thinking_levels(&config.thinking_levels) {
         return Err("Thinking levels contain an unsupported level.".to_string());
     }
-    if !THINKING_LEVELS.contains(&config.thinking_level.as_str()) || !config.thinking_levels.iter().any(|level| level == &config.thinking_level) {
-        return Err("The selected reasoning level must be one of the configured thinking levels.".to_string());
+    if !THINKING_LEVELS.contains(&config.thinking_level.as_str())
+        || !config
+            .thinking_levels
+            .iter()
+            .any(|level| level == &config.thinking_level)
+    {
+        return Err(
+            "The selected reasoning level must be one of the configured thinking levels."
+                .to_string(),
+        );
     }
     let mut seen = std::collections::HashSet::new();
     for model in &config.models {

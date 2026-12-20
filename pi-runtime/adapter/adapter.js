@@ -144,9 +144,9 @@ function main() {
   let currentSegment = "";
   let committedText = "";
   let streamedText = "";
-  let surprised = false;
   let lastError = null;
   let aborted = false;
+  void 0;
   let abortedMessage = null;
   let tentativeError = null;
   let sessionId = options.sessionId || "";
@@ -398,9 +398,21 @@ function main() {
     }
   });
 
+  function exitAdapter() {
+    try {
+      process.stdin.destroy();
+    } catch {
+      // stdin may already be closed.
+    }
+    process.stdout.write("", () => {
+      process.exit(0);
+    });
+  }
+
   child.on("error", (err) => {
     error = `Could not start Pi: ${err && err.message ? err.message : "unknown error"}`;
     finalize(false, error, false);
+    exitAdapter();
   });
 
   child.on("exit", (code, signal) => {
@@ -429,9 +441,7 @@ function main() {
         finalize(false, message, false);
       }
     }
-    process.stdout.write("", () => {
-      process.exitCode = done && !error ? 0 : 0;
-    });
+    exitAdapter();
   });
 
   let stdinBuffer = "";

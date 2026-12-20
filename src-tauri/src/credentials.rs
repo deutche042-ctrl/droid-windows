@@ -124,13 +124,15 @@ mod windows_dpapi {
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| "Unable to create the credential directory.".to_string())?;
+        fs::create_dir_all(parent)
+            .map_err(|_| "Unable to create the credential directory.".to_string())?;
     }
     let temp = path.with_extension("tmp");
     fs::write(&temp, bytes).map_err(|_| "Unable to write the credential file.".to_string())?;
     if fs::rename(&temp, path).is_err() {
         let _ = fs::remove_file(path);
-        fs::rename(&temp, path).map_err(|_| "Unable to replace the credential file.".to_string())?;
+        fs::rename(&temp, path)
+            .map_err(|_| "Unable to replace the credential file.".to_string())?;
     }
     Ok(())
 }
@@ -154,7 +156,8 @@ pub fn load_secret(path: &Path) -> Result<Option<String>, String> {
     if !path.exists() {
         return Ok(None);
     }
-    let encrypted = fs::read(path).map_err(|_| "Unable to read the credential file.".to_string())?;
+    let encrypted =
+        fs::read(path).map_err(|_| "Unable to read the credential file.".to_string())?;
     #[cfg(target_os = "windows")]
     {
         let decrypted = windows_dpapi::unprotect(&encrypted)?;
@@ -171,7 +174,9 @@ pub fn load_secret(path: &Path) -> Result<Option<String>, String> {
 
 /// Returns whether a non-empty credential file is present without decrypting it.
 pub fn has_secret(path: &Path) -> bool {
-    fs::metadata(path).map(|metadata| metadata.len() > 0).unwrap_or(false)
+    fs::metadata(path)
+        .map(|metadata| metadata.len() > 0)
+        .unwrap_or(false)
 }
 
 /// Deletes the stored credential if present.
@@ -210,7 +215,9 @@ mod tests {
         let loaded = load_secret(&path).expect("load").expect("present");
         assert_eq!(loaded, "sk-test-secret-value");
         let raw = fs::read(&path).expect("read");
-        assert!(!raw.windows("sk-test-secret-value".len()).any(|window| window == b"sk-test-secret-value"));
+        assert!(!raw
+            .windows("sk-test-secret-value".len())
+            .any(|window| window == b"sk-test-secret-value"));
         delete_secret(&path).expect("delete");
         assert!(!path.exists());
     }

@@ -140,7 +140,11 @@ pub fn make_title(prompt: &str) -> String {
 }
 
 fn preview_of(message: &ChatMessage) -> String {
-    let single = message.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let single = message
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if single.is_empty() {
         "No messages yet".to_string()
     } else if single.chars().count() <= 80 {
@@ -160,7 +164,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(&temp, bytes).map_err(|_| "Unable to write the Droid data file.".to_string())?;
     if fs::rename(&temp, path).is_err() {
         let _ = fs::remove_file(path);
-        fs::rename(&temp, path).map_err(|_| "Unable to replace the Droid data file.".to_string())?;
+        fs::rename(&temp, path)
+            .map_err(|_| "Unable to replace the Droid data file.".to_string())?;
     }
     Ok(())
 }
@@ -210,7 +215,9 @@ impl Store {
                 ConversationSummary {
                     id: conversation.id.clone(),
                     title: conversation.title.clone(),
-                    preview: last.map(preview_of).unwrap_or_else(|| "No messages yet".to_string()),
+                    preview: last
+                        .map(preview_of)
+                        .unwrap_or_else(|| "No messages yet".to_string()),
                     updated_at: conversation.updated_at.clone(),
                     pinned: conversation.pinned,
                     needs_you: None,
@@ -265,7 +272,10 @@ impl Store {
         else {
             return Err("Conversation was not found.".to_string());
         };
-        if conversation.title == "New chat" && message.role == "user" && !message.text.trim().is_empty() {
+        if conversation.title == "New chat"
+            && message.role == "user"
+            && !message.text.trim().is_empty()
+        {
             conversation.title = make_title(&message.text);
         }
         conversation.updated_at = message.created_at.clone();
@@ -311,8 +321,14 @@ pub fn valid_session_id(session_id: &str) -> bool {
     if bytes.len() < 8 || bytes.len() > 80 {
         return false;
     }
-    let first_ok = bytes.first().map(|byte| byte.is_ascii_alphanumeric()).unwrap_or(false);
-    let last_ok = bytes.last().map(|byte| byte.is_ascii_alphanumeric()).unwrap_or(false);
+    let first_ok = bytes
+        .first()
+        .map(|byte| byte.is_ascii_alphanumeric())
+        .unwrap_or(false);
+    let last_ok = bytes
+        .last()
+        .map(|byte| byte.is_ascii_alphanumeric())
+        .unwrap_or(false);
     first_ok
         && last_ok
         && bytes

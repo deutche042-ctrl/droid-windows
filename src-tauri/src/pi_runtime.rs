@@ -113,7 +113,10 @@ impl RuntimePaths {
             .join("package.json");
         let text = fs::read_to_string(package).ok()?;
         let value: Value = serde_json::from_str(&text).ok()?;
-        value.get("version").and_then(Value::as_str).map(str::to_string)
+        value
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     }
 }
 
@@ -142,7 +145,11 @@ pub struct PiRuntime {
     inner: Arc<Mutex<Inner>>,
 }
 
-fn compute_status(paths: &RuntimePaths, provider: Option<&ProviderConfig>, has_key: bool) -> RuntimeStatus {
+fn compute_status(
+    paths: &RuntimePaths,
+    provider: Option<&ProviderConfig>,
+    has_key: bool,
+) -> RuntimeStatus {
     let node_available = paths.node_exe.is_file();
     let pi_available = paths.pi_cli.is_file();
     let adapter_available = paths.adapter_js.is_file() && paths.provider_js.is_file();
@@ -260,10 +267,8 @@ impl PiRuntime {
 
     pub fn from_paths(paths: RuntimePaths, app_handle: Option<AppHandle>) -> Self {
         let _ = paths.ensure_directories();
-        let provider_store = ProviderStore::new(
-            paths.provider_config.clone(),
-            paths.provider_secret.clone(),
-        );
+        let provider_store =
+            ProviderStore::new(paths.provider_config.clone(), paths.provider_secret.clone());
         let provider = provider_store.load_config();
         let has_key = provider_store.has_key();
         let status = compute_status(&paths, provider.as_ref(), has_key);
@@ -368,7 +373,10 @@ impl PiRuntime {
     ) -> Result<Value, String> {
         let (node_exe, provider_js) = {
             let inner = self.lock();
-            (inner.paths.node_exe.clone(), inner.paths.provider_js.clone())
+            (
+                inner.paths.node_exe.clone(),
+                inner.paths.provider_js.clone(),
+            )
         };
         if !node_exe.is_file() || !provider_js.is_file() {
             return Err("The bundled provider helper is unavailable.".to_string());
@@ -419,13 +427,12 @@ impl PiRuntime {
         api_key: Option<String>,
     ) -> Result<Vec<ProviderModel>, String> {
         let key = self.resolve_provider_key(api_key)?;
-        let has_key = key.as_deref().map(|value| !value.is_empty()).unwrap_or(false);
+        let has_key = key
+            .as_deref()
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
         provider::validate_base_url(base_url, has_key)?;
-        let value = self.provider_helper(
-            "models",
-            json!({"baseUrl": base_url.trim()}),
-            key,
-        )?;
+        let value = self.provider_helper("models", json!({"baseUrl": base_url.trim()}), key)?;
         let models = value
             .get("models")
             .cloned()
@@ -446,7 +453,10 @@ impl PiRuntime {
         api_key: Option<String>,
     ) -> Result<String, String> {
         let key = self.resolve_provider_key(api_key)?;
-        let has_key = key.as_deref().map(|value| !value.is_empty()).unwrap_or(false);
+        let has_key = key
+            .as_deref()
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
         provider::validate_base_url(&config.base_url, has_key)?;
         if config.model.trim().is_empty() {
             return Err("Select a model before testing the provider.".to_string());
@@ -486,10 +496,7 @@ impl PiRuntime {
         }
         let handle = inner.app_handle.clone();
         drop(inner);
-        emit_payload(
-            &handle,
-            message_event(run_id, conversation_id, &message),
-        );
+        emit_payload(&handle, message_event(run_id, conversation_id, &message));
         Some(message)
     }
 
@@ -510,13 +517,21 @@ impl PiRuntime {
             return Err("A response is already in progress.".to_string());
         }
         if inner.status.state != "ready" {
-            return Err(format!("Pi runtime is unavailable: {}", inner.status.message));
+            return Err(format!(
+                "Pi runtime is unavailable: {}",
+                inner.status.message
+            ));
         }
         let Some(config) = inner.provider.clone() else {
-            return Err("Set up a provider in Provider settings before sending a message.".to_string());
+            return Err(
+                "Set up a provider in Provider settings before sending a message.".to_string(),
+            );
         };
         let api_key = inner.provider_store.load_key()?;
-        let has_key = api_key.as_deref().map(|value| !value.is_empty()).unwrap_or(false);
+        let has_key = api_key
+            .as_deref()
+            .map(|value| !value.is_empty())
+            .unwrap_or(false);
         provider::validate_provider(&config, has_key)?;
         if !inner.store.conversation_exists(&input.conversation_id) {
             return Err("Conversation was not found.".to_string());
@@ -578,8 +593,9 @@ impl PiRuntime {
                 .map_err(|_| "Unable to serialize Pi settings.".to_string())?;
             fs::write(run_dir.join("settings.json"), settings)
                 .map_err(|_| "Unable to write Pi settings.".to_string())?;
-            let brief = fs::read_to_string(&inner.paths.system_brief)
-                .unwrap_or_else(|_| "You are Droid, a helpful desktop assistant running on Windows.".to_string());
+            let brief = fs::read_to_string(&inner.paths.system_brief).unwrap_or_else(|_| {
+                "You are Droid, a helpful desktop assistant running on Windows.".to_string()
+            });
             fs::write(run_dir.join("AGENTS.md"), brief)
                 .map_err(|_| "Unable to write Pi instructions.".to_string())?;
             Ok(())
@@ -788,10 +804,7 @@ impl PiRuntime {
                     }
                 }
                 "tool_start" => {
-                    let name = event
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("tool");
+                    let name = event.get("name").and_then(Value::as_str).unwrap_or("tool");
                     logging::log_event(
                         "info",
                         "pi.tool",
@@ -889,10 +902,7 @@ impl PiRuntime {
                 .into_iter()
                 .find(|message| message.id == assistant_message_id)
             {
-                emit_payload(
-                    &handle,
-                    message_event(&run_id, &conversation_id, &message),
-                );
+                emit_payload(&handle, message_event(&run_id, &conversation_id, &message));
             }
         }
         if let Some(error) = &error_message {
@@ -904,7 +914,9 @@ impl PiRuntime {
         );
 
         let (done_lock, done_cvar) = &*control;
-        let mut done = done_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut done = done_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *done = true;
         done_cvar.notify_all();
         logging::log_event(
@@ -1046,7 +1058,10 @@ mod tests {
         let created = runtime.create_conversation().expect("create");
         assert_eq!(created.title, "New chat");
         assert_eq!(runtime.list_conversations().expect("list").len(), 1);
-        assert_eq!(runtime.get_conversation(&created.id).expect("get").id, created.id);
+        assert_eq!(
+            runtime.get_conversation(&created.id).expect("get").id,
+            created.id
+        );
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1063,7 +1078,10 @@ mod tests {
             context_window: 32_000,
             max_tokens: 4_096,
             reasoning: true,
-            thinking_levels: provider::THINKING_LEVELS.iter().map(|level| level.to_string()).collect(),
+            thinking_levels: provider::THINKING_LEVELS
+                .iter()
+                .map(|level| level.to_string())
+                .collect(),
             thinking_level: "off".to_string(),
             models: Vec::new(),
         };
