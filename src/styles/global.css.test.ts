@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import css from "./global.css?raw";
 
-const css = readFileSync("src/styles/global.css", "utf8");
+
 
 describe("global stylesheet accessibility regressions", () => {
   it("allows the empty chat body to shrink and scroll independently", () => {
