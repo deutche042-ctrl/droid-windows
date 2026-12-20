@@ -827,7 +827,7 @@ Header comment lists the API and the tap rule (`droid.js:1-12`). Implementation:
 | `FloatPage` `WindowManager` `TYPE_APPLICATION_OVERLAY` (`FloatPage.kt:52-145`) | overlay permission + `SYSTEM_ALERT_WINDOW` `appops` self-grant (`Surfaces.kt:171-177`) | borderless always-on-top (or normal) small window holding a WebView2; no global overlay permission on Windows; if port needs "float over other apps", a topmost window is the analogue (behavior vs focus/primary screen must be designed) |
 | `Presentation` on hidden display (`LookPage.kt:47-122`) | `DisplayManager`, `VirtualDevice` hidden display from `VdHelper`/`vd-start.sh` | no hidden Android display on Windows; options: render the page offscreen (WebView2 in a hidden/minimized window or headless Chromium) at phone-like 370 CSS px width area, capture to image, run `_lint`; or draw on a second monitor if present. The reference's geometry constants (`TOP_DP=192`, `BOTTOM_DP=28`, `TALK_DP=78`) and `_lint` should be kept |
 | `Stills` / `ScreenWindow` (`ScreenWindow.kt:79-97`) | app `filesDir/stills/<chat>/<turn>.jpg` | same app data directory layout under `%LOCALAPPDATA%\Droid\...` (choose once); JPEG files named `p<index>.jpg` or `<turnKey>` as reference |
-| `AppRefresh` exit code 126 fallback to `sh` (`Surfaces.kt:43`) | Linux shell in Droid's Linux | same command through the port's Linux bridge; ensure `backend.run`/`fetch` behave identically |
+| `AppRefresh` exit code 126 fallback to `sh` (`Surfaces.kt:43`) | Linux shell in Droid's Linux | same command/behavior through the native Windows Rust runner (PowerShell); no Linux bridge; ensure `backend.run`/`fetch` behave identically |
 | `Manifest INTERNET` / `usesCleartextTraffic` | not page-specific | WebView2 can load remote images/styles/fetch over HTTPS; CSP header restricts scripts |
 
 ### 2.8 Reference tests touching pages
@@ -1607,9 +1607,11 @@ Not run / not verified:
 - `ComingUpTest.kt` and `StoreTest.kt` were not read in detail (existence only). `PairingService`
   notification internals were only glanced at through grep results (`PairingService.kt:69, 200,
   214`) and are outside this area's main scope.
-- The Windows-side Linux environment architecture (how the port provides `/root/.claude/...`,
-  `droid` script, `phone-agent`, `enter.sh`) is not defined in this audit or the reference; all
-  Windows analogues above are suggestions, not verified facts.
+- The Windows-side runtime architecture is defined by ADR-003: a native Windows Rust host with
+  no WSL/container/Linux rootfs and no Linux bridge. The Rust host provides the canonical
+  `%LOCALAPPDATA%\Droid\agent\home\.claude\...` memory paths and its `read`/`write`/`memory`/`delete`
+  operations; the exact Pi path/tool resolution remains a Phase 4/7 verification gate
+  (`docs/architecture/memory_compatibility.md`).
 - Licensing/redistribution of Android product font `/product/fonts/GoogleSansFlex-Regular.ttf`
   and the icons/material symbols assets for a Windows build was not checked.
 
@@ -1618,18 +1620,19 @@ Not run / not verified:
 1. **Title mismatch**: ask says "What it knows about me"; source strings are "What I know about
    you" (`strings_settings.xml:38, 215`). Document writers should use the source strings or
    explicitly flag the product rename.
-2. **Memory writes are Claude Code's**: if the Windows port's Linux environment or engine
-   versions differ (or if a user runs only Codex/OpenCode/Pi), the "What I've learned" list may
-   be empty or stale; the Android reference only relies on Claude Code writing
-   `/root/.claude/projects/-root/memory/`. In the Android reference there is no Droid-side
-   fallback or migration; preserve the paths and do not invent a second memory writer there.
-   On Windows, the only sanctioned writer besides Claude Code (if supported) is the
-   Droid/Pi broker memory tool operating on the same canonical store
-   (`docs/architecture/memory_compatibility.md`).
+2. **Memory writes are Claude Code's in the Android reference**: if the Windows engine
+   versions differ (or if a user runs only Pi/future engines), the "What I've learned" list
+   could be empty or stale unless the Windows adapter supplies the bridge; the Android
+   reference only relies on Claude Code writing `/root/.claude/projects/-root/memory/`. In the
+   Android reference there is no Droid-side fallback or migration; preserve the paths and do
+   not invent a second memory writer there. On Windows, the only sanctioned writer besides
+   Claude Code (if supported) is the Droid/Pi broker memory tool operating on the same
+   canonical store (`docs/architecture/memory_compatibility.md`), with generated `AGENTS.md`
+   memory-index view so the section is not silently empty.
 3. **`frontmatter` is LF-only** (`Backend.kt:71-76`); keep in-memory strings and files LF. The
-   `put`/`delete` shell commands use POSIX `sh`, `$$`, `grep -vF`, `ls -1`, `cat`, `mv` in
-   Droid's Linux — the Windows port's Linux bridge must support these or reimplement with
-   identical semantics.
+   Android `put`/`delete` shell commands use POSIX `sh`, `$$`, `grep -vF`, `ls -1`, `cat`, `mv`;
+   the Windows Rust host implements the same observable semantics directly through file
+   operations (no Linux bridge, no POSIX shell dependency) (`docs/architecture/memory_compatibility.md`).
 4. **`PageWebView` bridge security model** must be recreated carefully on WebView2: per-origin
    isolation (`https://<20-hex>.droid.page`), main-frame + exact-host message acceptance, CSP
    `script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; object-src 'none'` on all served

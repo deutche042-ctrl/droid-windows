@@ -67,11 +67,13 @@ Review every change against the Droid security and permission boundaries
   origin/tap-grace checks, and path-traversal protection
   (`WINDOWS_ARCHITECTURE.md:194-195,212,535-555`;
   `docs/audit/permissions_settings.md:113,288-292`).
-- **Network:** HTTPS by default; plain HTTP only for localhost/private LAN with
-  URL validation, manual redirect allowlist, response caps, same-origin
-  Authorization drop, key redaction, and SHA-256 verification for downloads.
-  CUA telemetry is disabled and the CUA HTTP listener stays off
-  (`WINDOWS_ARCHITECTURE.md:219,545`).
+- **Network:** HTTPS by default; plain HTTP only for credential-free requests to
+  localhost/private LAN, and HTTPS whenever a provider key would be attached
+  (including the initial model-list request); URL validation, manual redirect
+  allowlist, response caps, same-origin Authorization drop per hop, key
+  redaction, and SHA-256 verification for downloads. CUA telemetry is disabled
+  and the CUA HTTP listener stays off (`WINDOWS_ARCHITECTURE.md` §5.3, §14.1;
+  `WINDOWS_FEATURE_PARITY.md` PROV-04/PROV-06, WIN-10).
 - **Licensing boundary:** keep the project GPL-3.0 and preserve GPL notices,
   fork attribution, and third-party notices. Do not bundle `cua-perception`
   (AGPL-3.0-only), Pocket TTS (non-commercial), Claude Code (proprietary), the

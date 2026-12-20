@@ -55,7 +55,7 @@ The controller maintains an in-memory `DesktopControlLease` record:
 - `leaseId` — unique per grant.
 - `owner` — `conversationId`, `runId`, and the broker tool-session id.
 - `scope` — effective allowed apps and CUA capability ceiling for the owner.
-- `state` — `IDLE | LEASED | FOREGROUND_APPROVED | FOREGROUND_ACTIVE | TAKE_CONTROL | STOPPED`.
+- `state` — `IDLE | LEASED | FOREGROUND_APPROVED | FOREGROUND_ACTIVE | USER_IN_CONTROL | STOPPED`.
 - `acquiredAt`, `lastActivityAt`, `expiresAt`.
 - `queueDepth` — number of that owner's pending CUA requests.
 - `runtimeGeneration` — driver daemon generation serving this lease.
