@@ -340,3 +340,1153 @@ body {
     gap: var(--droid-space-1);
   }
 }
+
+/* ==========================================================================
+ * Phase 2 — Droid desktop interface and core chat
+ * Tokens extend DROID_DESIGN_SYSTEM.md §9.2–§9.4 without changing the §2 palette.
+ * ========================================================================== */
+
+:root {
+  --droid-measure-chat: 760px;
+  --droid-measure-home: 960px;
+  --droid-measure-settings: 720px;
+  --droid-sidebar-width: 264px;
+  --droid-sidebar-width-wide: 288px;
+  --droid-elevation-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  top: -40px;
+  left: 12px;
+  z-index: 100;
+  padding: 8px 12px;
+  background: var(--ink);
+  color: var(--on-ink);
+  border-radius: var(--droid-radius-8);
+  font: 500 var(--droid-type-label-large) var(--droid-font-ui);
+}
+
+.skip-link:focus {
+  top: 8px;
+}
+
+.app-layout {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* Sidebar (§9.4) */
+.sidebar {
+  width: var(--droid-sidebar-width);
+  flex: none;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--drawer);
+  border-right: 1px solid var(--hairline);
+  padding: 14px 12px 12px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.sidebar:not(.sidebar--open) {
+  display: none;
+}
+
+.sidebar__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 4px 4px;
+}
+
+.sidebar__wordmark {
+  font: 600 var(--droid-type-title-medium) var(--droid-font-ui);
+  letter-spacing: 0.01em;
+}
+
+.sidebar__close {
+  margin-left: auto;
+}
+
+.new-chat-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--droid-radius-pill);
+  background: var(--pick);
+  color: var(--pick-text);
+  font: 600 var(--droid-type-label-large) var(--droid-font-ui);
+  cursor: pointer;
+}
+
+.new-chat-button:hover {
+  background: var(--call);
+  color: var(--on-call);
+}
+
+.sidebar__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 12px;
+  border-radius: 24px;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid transparent;
+}
+
+.sidebar__search:focus-within {
+  border-color: var(--call);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.sidebar__search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: 400 var(--droid-type-body-medium) var(--droid-font-ui);
+  outline: none;
+}
+
+.sidebar__search input::placeholder {
+  color: var(--muted);
+}
+
+.sidebar__section {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.sidebar__heading {
+  margin: 14px 4px 6px;
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+  color: var(--muted);
+}
+
+.sidebar__state {
+  margin: 8px 4px;
+  color: var(--muted);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.sidebar__error {
+  margin: 8px 4px;
+  padding: 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--droid-radius-8);
+  color: var(--text);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.sidebar__error p {
+  margin: 0 0 6px;
+}
+
+.conversation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.conversation-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding: 10px 10px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.conversation-row:hover {
+  background: var(--surface);
+}
+
+.conversation-row--selected {
+  background: var(--raised);
+  border-color: var(--hairline);
+}
+
+.conversation-row__title {
+  grid-column: 1;
+  font: 600 var(--droid-type-body-medium) var(--droid-font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-row__meta {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conversation-row__preview {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-row__badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--droid-radius-pill);
+  background: var(--pick);
+  color: var(--pick-text);
+  font: 600 11px/16px var(--droid-font-ui);
+}
+
+.conversation-row__time {
+  grid-column: 2;
+  grid-row: 1;
+  color: var(--faint);
+  font: 400 11px/16px var(--droid-font-ui);
+  white-space: nowrap;
+}
+
+.sidebar__footer {
+  border-top: 1px solid var(--hairline);
+  padding: 10px 4px 0;
+}
+
+.host-status {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font: 500 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.host-status--error {
+  color: var(--danger);
+  justify-content: space-between;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.sidebar__footnote {
+  margin: 8px 0 0;
+  color: var(--faint);
+  font: 400 11px/16px var(--droid-font-ui);
+}
+
+/* Main column and top bar (§6.2, §9.4) */
+.app-main-column {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  flex: none;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--bg);
+}
+
+.topbar__heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.topbar__title {
+  margin: 0;
+  font: 600 var(--droid-type-title-medium) var(--droid-font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__subtitle {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font: 400 12px/16px var(--droid-font-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.working-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--droid-radius-pill);
+  background: var(--pick);
+  color: var(--pick-text);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.icon-button {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+.icon-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.icon-button:focus-visible,
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--call);
+  outline-offset: 2px;
+}
+
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--pick-text);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+  cursor: pointer;
+}
+
+.text-button:hover {
+  background: var(--surface);
+}
+
+.main-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.chat-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.runtime-banner {
+  flex: none;
+  width: calc(100% - 40px);
+  max-width: var(--droid-measure-chat);
+  margin: 10px auto 0;
+  padding: 8px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-8);
+  background: var(--surface);
+  color: var(--muted);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+  text-align: center;
+}
+
+.runtime-banner--preview {
+  border-color: var(--call);
+  color: var(--text);
+}
+
+.chat-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 32px 20px;
+  color: var(--muted);
+  font: 500 var(--droid-type-label-large) var(--droid-font-ui);
+  text-align: center;
+}
+
+.chat-state--error {
+  color: var(--text);
+}
+
+.chat-state--error p {
+  margin: 0;
+  max-width: 460px;
+  color: var(--muted);
+  font: 400 var(--droid-type-body-medium) var(--droid-font-ui);
+}
+
+.chat-state__heading {
+  margin: 0;
+  color: var(--danger);
+  font: 600 var(--droid-type-title-medium) var(--droid-font-ui);
+}
+
+.chat-state .button-primary {
+  margin-top: 0;
+  gap: 6px;
+}
+
+/* Empty and onboarding states (§8) */
+.empty-chat,
+.empty-conversation {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  justify-content: safe center;
+  gap: 10px;
+  padding: 32px 20px;
+  text-align: center;
+}
+
+.empty-chat__title {
+  margin: 6px 0 0;
+  font: 600 24px/32px var(--droid-font-ui);
+}
+
+.empty-chat__copy {
+  margin: 0;
+  max-width: 460px;
+  color: var(--muted);
+  font: 400 var(--droid-type-body-medium) var(--droid-font-ui);
+}
+
+.starter-list {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-width: 620px;
+}
+
+.starter-list__heading {
+  width: 100%;
+  margin: 0 0 2px;
+  color: var(--muted);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.starter-card {
+  padding: 10px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-16);
+  background: var(--surface);
+  color: var(--text);
+  font: 500 var(--droid-type-body-small) var(--droid-font-ui);
+  cursor: pointer;
+}
+
+.starter-card:hover {
+  background: var(--raised);
+}
+
+/* Dash mark (§2.4) */
+.dash-mark {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--droid-dash-body-top) 0%, var(--droid-dash-body) 100%);
+}
+
+.dash-mark__eyes::before,
+.dash-mark__eyes::after {
+  content: "";
+  position: absolute;
+  top: 38%;
+  width: 14%;
+  height: 21%;
+  border-radius: 50%;
+  background: var(--droid-dash-ink);
+}
+
+.dash-mark__eyes::before {
+  left: 25%;
+}
+
+.dash-mark__eyes::after {
+  right: 25%;
+}
+
+/* Message list */
+.message-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 14px;
+}
+
+.message-list__inner {
+  max-width: var(--droid-measure-chat);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.message {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.message--user {
+  flex-direction: row-reverse;
+  justify-content: flex-start;
+}
+
+.message--compact {
+  margin-top: -10px;
+}
+
+.message__avatar {
+  flex: none;
+  padding-top: 2px;
+}
+
+.message__body {
+  min-width: 0;
+  max-width: min(100%, 680px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.message--user .message__body {
+  align-items: flex-end;
+}
+
+.message__role {
+  color: var(--muted);
+  font: 600 11px/16px var(--droid-font-ui);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.message__bubble {
+  min-width: 0;
+}
+
+.message--user .message__bubble {
+  padding: 10px 14px;
+  border-radius: 20px 20px 6px 20px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.message__user-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 500 16px/23px var(--droid-font-ui);
+}
+
+.message--error .message__bubble {
+  border-color: var(--danger);
+}
+
+.message__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 1;
+}
+
+.message-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--muted);
+  font: 500 11px/16px var(--droid-font-ui);
+  cursor: pointer;
+}
+
+.message-action:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.message-action:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.copy-error {
+  color: var(--danger);
+  font: 500 11px/16px var(--droid-font-ui);
+}
+
+.message__streaming {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.typing-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--call);
+  animation: droid-typing 1.05s ease-in-out infinite;
+}
+
+.typing-dots span:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.typing-dots span:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+@keyframes droid-typing {
+  0%,
+  60%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+.message__status {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font: 500 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.message__error {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--danger);
+  border-radius: var(--droid-radius-8);
+  color: var(--text);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.message__error p {
+  margin: 0 0 4px;
+}
+/* Markdown (§5.1) */
+.markdown {
+  color: var(--text);
+  font: 400 16px/24px var(--droid-font-ui);
+  overflow-wrap: anywhere;
+}
+
+.markdown > *:first-child {
+  margin-top: 0;
+}
+
+.markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.markdown p {
+  margin: 0 0 12px;
+}
+
+.md-heading {
+  margin: 18px 0 8px;
+  line-height: 1.3;
+}
+
+.md-heading--1 {
+  font: 600 22px/28px var(--droid-font-ui);
+}
+
+.md-heading--2 {
+  font: 600 19px/26px var(--droid-font-ui);
+}
+
+.md-heading--3,
+.md-heading--4,
+.md-heading--5,
+.md-heading--6 {
+  font: 600 17px/24px var(--droid-font-ui);
+}
+
+.md-list {
+  margin: 0 0 12px;
+  padding-left: 22px;
+}
+
+.md-list-item {
+  margin: 4px 0;
+}
+
+.md-quote {
+  margin: 0 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid var(--call);
+  color: var(--muted);
+}
+
+.md-rule {
+  margin: 14px 0;
+  border: none;
+  border-top: 1px solid var(--hairline);
+}
+
+.md-inline-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--code-header);
+  color: var(--text);
+  font: 500 14px/20px var(--droid-font-mono);
+}
+
+.markdown a {
+  color: var(--call);
+  text-underline-offset: 2px;
+}
+
+.md-code-block {
+  margin: 0 0 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-16);
+  overflow: hidden;
+  background: var(--code-bg);
+}
+
+.md-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px 7px 14px;
+  background: var(--code-header);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.md-code-language {
+  color: var(--muted);
+  font: 500 12px/18px var(--droid-font-mono);
+}
+
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.md-code-copy {
+  padding: 3px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--muted);
+  font: 500 12px/18px var(--droid-font-ui);
+  cursor: pointer;
+}
+
+.md-code-copy:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.md-code-body {
+  margin: 0;
+  padding: 14px;
+  overflow-x: auto;
+  color: var(--text);
+  font: 400 13px/20px var(--droid-font-mono);
+  tab-size: 2;
+}
+
+.md-table-wrap {
+  margin: 0 0 14px;
+  overflow-x: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-8);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 14px/22px var(--droid-font-ui);
+}
+
+.md-table th,
+.md-table td {
+  padding: 8px 12px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.md-table th {
+  background: var(--code-header);
+  font-weight: 600;
+}
+
+.md-table tr:last-child td {
+  border-bottom: none;
+}
+
+/* Attachments */
+.attachment-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attachment-list--message {
+  margin-bottom: 8px;
+}
+
+.attachment-list--composer {
+  padding: 0 6px 8px;
+}
+
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 240px;
+  padding: 5px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-8);
+  background: var(--surface);
+  font: 500 12px/18px var(--droid-font-ui);
+}
+
+.attachment-chip__kind {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  font: 600 10px/14px var(--droid-font-mono);
+}
+
+.attachment-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip__size {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.attachment-chip__remove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.attachment-chip__remove:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+/* Composer (§6.5, §9.7) */
+.composer {
+  flex: none;
+  width: 100%;
+  max-width: var(--droid-measure-chat);
+  margin: 0 auto;
+  padding: 6px 16px 12px;
+}
+
+.composer__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  padding: 5px 6px 5px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 28px;
+  background: var(--pick);
+}
+
+.composer__row:focus-within {
+  border-color: var(--call);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+.composer__attach {
+  width: 40px;
+  height: 40px;
+  color: var(--pick-text);
+}
+
+.composer__input {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  max-height: 168px;
+  padding: 9px 4px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: 400 17px/24px var(--droid-font-ui);
+  resize: none;
+  outline: none;
+}
+
+.composer__input::placeholder {
+  color: var(--muted);
+}
+
+.composer__input:focus-visible {
+  outline: none;
+}
+
+.composer__send,
+.composer__stop {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.composer__send {
+  background: var(--call);
+  color: var(--on-call);
+}
+
+.composer__send:disabled {
+  background: var(--raised);
+  color: var(--faint);
+  cursor: default;
+}
+
+.composer__stop {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--hairline);
+}
+
+.composer__hint {
+  margin: 6px 8px 0;
+  color: var(--faint);
+  font: 400 11px/16px var(--droid-font-ui);
+}
+/* Error banner, jump-to-latest */
+.chat-error-banner {
+  flex: none;
+  width: calc(100% - 40px);
+  max-width: var(--droid-measure-chat);
+  margin: 0 auto 8px;
+  padding: 8px 10px 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--danger);
+  border-radius: var(--droid-radius-8);
+  background: var(--surface);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.chat-error-banner p {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.jump-latest {
+  position: absolute;
+  left: 50%;
+  bottom: 114px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-pill);
+  background: var(--sheet);
+  color: var(--text);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+  box-shadow: var(--droid-elevation-shadow);
+  cursor: pointer;
+}
+
+/* Responsive compact layout (§9.3) */
+@media (min-width: 1200px) {
+  .sidebar {
+    width: var(--droid-sidebar-width-wide);
+  }
+}
+
+@media (max-width: 899px) {
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 30;
+    width: 300px;
+    display: flex;
+    transform: translateX(-100%);
+    transition: transform 180ms ease;
+    box-shadow: var(--droid-elevation-shadow);
+  }
+
+  .sidebar--open {
+    transform: translateX(0);
+  }
+
+  .sidebar-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 20;
+    background: rgba(0, 0, 0, 0.4);
+  }
+
+  .topbar {
+    padding: 8px 12px;
+  }
+
+  .message-list {
+    padding: 14px 16px 12px;
+  }
+
+  .runtime-banner,
+  .chat-error-banner {
+    width: calc(100% - 32px);
+  }
+
+  .composer {
+    padding: 6px 12px 12px;
+  }
+
+  .composer__hint {
+    display: none;
+  }
+
+  .jump-latest {
+    bottom: 92px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .message__actions,
+  .typing-dots span {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .icon-button:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  a:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .composer__input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

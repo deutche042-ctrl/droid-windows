@@ -6,10 +6,29 @@ Companion document: `ANDROID_FEATURE_INVENTORY.md` (same feature IDs; this docum
 
 ## Purpose and rules
 
-- This is a Phase 0 planning document. No Windows implementation exists yet; every Windows approach below is a design target, not code that was written, built or tested. Nothing was compiled, installed, or run.
+- This is a Phase 0 planning document. The mappings and target phases below remain the planning baseline; implementation evidence is tracked separately in `docs/implementation/` and summarized under **Phase 2 implementation status** below. Nothing in the Phase 0 planning rows is made implemented merely by the Phase 1 foundation or Phase 2 interface work.
 - Every Android-side claim is grounded in `ANDROID_FEATURE_INVENTORY.md`, the audit notes in `docs/audit/`, or the Android source read for this document. Windows-side claims about Tauri, WebView2, Pi 1.10.0, `cua-driver`, Windows notification/audio/UAC behavior come from the audits that fetched and verified those facts (`docs/audit/windows_platform_ci.md`, `docs/audit/cua_integration.md`, `docs/audit/permissions_settings.md`) and are marked as **targets / not yet built**.
 - **Stable shared IDs.** Feature IDs (`NAV-01` … `ACC-06`, `ENG-01`…`ENG-07`) are identical to `ANDROID_FEATURE_INVENTORY.md` and must not be renumbered. Windows-only requirements that have no Android source feature use `NEW-NN` IDs and are listed separately in §21.
 - **No fabricated verification.** Where a Windows approach depends on something not yet verified (for example Windows builds of Claude/Codex/OpenCode, sherpa-onnx Windows binaries, Pi ↔ cua-driver MCP handshake, Windows toast reply capabilities), the note says so.
+
+### Phase 2 implementation status (2026-12-20)
+
+Phase 2 (`phase-2/droid-interface-chat`, `docs/implementation/phase-2-interface-chat.md`) partially implements the UI/chat subset below; all other rows remain planned/deferred. Tests and evidence referenced here live in `src/App.test.tsx`, `src/components/Markdown.test.tsx`, `src/lib/chat/*.test.ts` and are executed by the existing GitHub Actions frontend job.
+
+| ID | Status in Phase 2 | Evidence / remaining gap |
+|---|---|---|
+| NAV-01 | Partial | Desktop shell with sidebar/topbar conversation switching, compact drawer (< 900 px), Escape close and per-conversation state; remaining screens/history/settings parent map deferred. |
+| NAV-03 | Partial | Sidebar conversation list with search, pinned/recent sections and empty-chat starter prompts; Android Needs you/Coming up/pinned-grid/tile semantics deferred. |
+| NAV-04 | Partial | Chat "now" message list, streaming placeholder, stop/cancel, error/retry, composer and copy actions; live pages, steps folding, Dash animation and full turn presentation deferred. |
+| CHAT-01 | Partial | Typed `Conversation`/`ChatMessage` roles, statuses and service boundary in `src/lib/chat/types.ts`; persistence and full Android message kinds deferred. |
+| CHAT-03 | Partial | Tested safe Markdown renderer (headings, lists, quotes, inline formatting, fenced code copy, tables) in `src/lib/chat/markdown.ts` and `src/components/Markdown.tsx`; Android HTML-vs-Markdown segmentation and shown files deferred. |
+| CHAT-07 | Partial | Chat-level error, retry, loading and stopped states; engine error humanization and Windows runtime error mapping deferred to the runtime phase. |
+| COMP-01 | Partial | Expanded desktop composer with Enter/Shift+Enter, Ctrl+K focus, busy/stop state and auto-resize; talk/listen voice bars deferred. |
+| COMP-03 | Partial | File-picker attachment metadata chips and removal in the composer; copy/cap/naming pipeline, camera/share import and persistence deferred. |
+| ACC-01 | Partial | Semantic landmarks, labels for icon buttons, roles/status/alert states, focus-visible and reduced-motion/forced-colors CSS; automated/ manual full accessibility validation remains later work. |
+| SESS-08 | Partial | Prompt-derived conversation titles in the client summary path (`conversationTitleFromPrompt`); shared Android `makeTitle` parity and persistence deferred. |
+
+No other feature ID is claimed as implemented by Phase 2.
 
 ### Parity status legend
 
