@@ -44,9 +44,11 @@ Review storage, settings, credentials, and migration changes against
   loops this; "remove app data" requires explicit confirmation and refuses while
   chats run (`WINDOWS_ARCHITECTURE.md:288-289`).
 - **No duplicate store:** state stays file-based (JSON plus content-free JSONL
-  audit/log files), not a relational database. Memory remains the engine-owned
-  files under the isolated agent home; do not add a second Droid memory
-  database (`WINDOWS_ARCHITECTURE.md:280,290`).
+  audit/log files), not a relational database. Memory remains the single
+  canonical file set under `%LOCALAPPDATA%\Droid\agent\home\.claude\...`; Pi
+  uses the generated `AGENTS.md` memory-index view and broker-owned memory tool
+  on that same store; do not add a second Droid memory database or silently
+  empty the learned section (`docs/architecture/memory_compatibility.md`).
 - **Migration and import:** preserve the ability to read Android-exported
   conversation JSON without loss; no automatic migration from an Android device
   is defined. Any schema change or import path must be explicit, versioned,

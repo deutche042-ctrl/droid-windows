@@ -16,8 +16,8 @@ These are validated design targets, not implemented features:
 
 - **Stack:** Tauri 2 shell + React/TypeScript UI + Rust host + WebView2; Windows 10 1709+ and Windows 11, x64 first; NSIS per-user installer (`currentUser`, `%LOCALAPPDATA%`, no admin) (`WINDOWS_ARCHITECTURE.md:17-35`; `docs/audit/windows_platform_ci.md:18-24,165-179`).
 - **Default engine:** the real Pi Agent, `@earendil-works/pi-coding-agent@1.10.0`, on a bundled portable Node.js 26.15.1 runtime and locked npm tree. Users install no developer tools, and the app never runs `npm`, `apk`, or remote installers at runtime (`WINDOWS_ARCHITECTURE.md:30-31,327-338`; `docs/audit/windows_platform_ci.md:19-20,117-149`).
-- **Computer use:** official `trycua/cua` `cua-driver` (MIT core) owned by a Droid Rust broker, using background-first delivery with explicit foreground approval; no `cua-perception` (AGPL) and no custom input-injection server (`WINDOWS_ARCHITECTURE.md:32,370-421`; `docs/audit/cua_integration.md:25-40`).
-- **Native Windows runtime:** no Android/Linux chroot, `proot`, ADB, root, WSL, or Windows service. Full Access is a Droid prompt policy, never elevation or a UAC bypass (`WINDOWS_ARCHITECTURE.md:46,531-556`; `docs/audit/permissions_settings.md:14-21`).
+- **Computer use:** official `trycua/cua` `cua-driver` (MIT core) owned by a single global `Droid Desktop Controller` and Rust permission broker; one active bounded runtime generation with an exclusive desktop-control lease/queue; Pi receives only broker-owned CUA tools (never the driver path/pipe); background-first delivery with explicit foreground approval; no `cua-perception` (AGPL) and no custom input-injection server (`docs/architecture/desktop_control_manager.md`; `docs/architecture/permission_model.md`; `WINDOWS_ARCHITECTURE.md` §9).
+- **Native Windows runtime:** no Android/Linux chroot, `proot`, ADB, root, WSL, or Windows service. Both Full Access and Ask allow ordinary authorized tasks autonomously; Ask adds approval for sensitive/destructive/externally consequential actions; foreground takeover always requires approval; Full Access is never elevation or a UAC bypass (`docs/architecture/permission_model.md`; `WINDOWS_ARCHITECTURE.md:46,531-556`; `docs/audit/permissions_settings.md:14-21`).
 - **Data and credentials:** machine-local data under `%LOCALAPPDATA%\Droid`, small non-secret preferences in `%APPDATA%\Droid\settings.json`, and secrets only in Windows Credential Manager or DPAPI (`PORTING_DECISIONS.md:288-291`; `WINDOWS_ARCHITECTURE.md:48,255-261,295-315`).
 
 ## Phase 0 documents
@@ -33,13 +33,20 @@ These are validated design targets, not implemented features:
 | [LICENSING_REPORT.md](LICENSING_REPORT.md) | GPL-3.0 obligations, bundled vs downloaded components, excluded licenses, third-party notices, and legal-review flags (`LICENSING_REPORT.md:4-25`). |
 | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Phase-by-phase implementation plan, gates, and PR rules for Phases 0–8 (`IMPLEMENTATION_PLAN.md:1-41`). |
 
+Additional architecture contracts:
+
+- [docs/architecture/permission_model.md](docs/architecture/permission_model.md) — Full Access/Ask semantics, foreground/UAC boundaries, `Add Workspace Folder`, `Allowed Applications`, and unified policy for PowerShell/files/processes/CUA.
+- [docs/architecture/desktop_control_manager.md](docs/architecture/desktop_control_manager.md) — single global Desktop Controller, exclusive control lease/queue, crash recovery, foreground execution generation, Take Control/Emergency Stop.
+- [docs/architecture/memory_compatibility.md](docs/architecture/memory_compatibility.md) — preserving the single memory store with Pi via generated `AGENTS.md`/memory-index view and broker-owned memory tools.
+- [docs/security/repository_protection.md](docs/security/repository_protection.md) — actual branch-protection configuration and required manual GitHub settings.
+
 Evidence notes for all of the above are in [docs/audit/](docs/audit/): `android_architecture.md`, `ui_navigation_chat.md`, `agent_sessions_providers.md`, `memory_pages_voice_notifications.md`, `permissions_settings.md`, `design_assets.md`, `cua_integration.md`, `windows_platform_ci.md`, `licensing.md`, `starting_state.md`, and `github_bootstrap.md`.
 
 Repository setup files:
 
 - [.gitignore](.gitignore) — build outputs, `node_modules`, Rust `target`, local configuration, `.ccode/`, secrets and OS files. Lockfiles (`package-lock.json`, `src-tauri/Cargo.lock`) and `docs/`, `.github/`, root documents, and `.coderabbit*` stay tracked.
 - [.coderabbit.yaml](.coderabbit.yaml) — CodeRabbit V3 configuration with risk instructions, review tools, and auto-approval disabled. Project-specific review instructions are in [.coderabbit/instructions/](.coderabbit/instructions/).
-- [LICENSE](LICENSE) — GNU GPL v3 text copied verbatim from the Android reference `LICENSE` (reference file SHA-256 `230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809`; `docs/audit/licensing.md:65,96`), preceded by the project copyright and GPL-3.0 §5(a)/(b) modification/date notice at `LICENSE:1-19` (GPL text starts at `LICENSE:21`).
+- [LICENSE](LICENSE) — GNU GPL v3 text copied verbatim from the Android reference `LICENSE` (stored LF GPL-body SHA-256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`; normalizing LF→CRLF matches the Android reference `LICENSE` SHA-256 `230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809`; `docs/audit/licensing.md:65,96`), preceded by the project copyright and GPL-3.0 §5(a)/(b) modification/date notice at `LICENSE:1-19` (GPL text starts at `LICENSE:21`).
 
 ## Planned repository layout
 
@@ -76,13 +83,13 @@ No local development toolchain is required to work on this repository:
 
 1. **Never commit or push directly to `main`.** Create a feature branch (for example `phase-0/repository-and-audit`; `docs/audit/github_bootstrap.md:13`) and open a pull request targeting `main`.
 2. **Automated review first.** CodeRabbit reviews the pull request using [.coderabbit.yaml](.coderabbit.yaml) and [.coderabbit/instructions/](.coderabbit/instructions/); auto-approval is disabled (`reviews.behavior.auto_approvals.enabled: false`). CI must pass; app jobs remain skipped until app sources exist (and the installer job until the bundled Pi runtime prerequisites exist in Phase 4) and never imply an unrun build (`ci.yml:115-146,343-390`; `WINDOWS_ARCHITECTURE.md:575-583`).
-3. **User approval is mandatory before merge.** Only the repository owner/user merges pull requests. Automation and agents do not merge or push to `main`. `main` is currently unprotected (`docs/audit/starting_state.md:283-295`), so this process is a project rule until branch protection is configured.
+3. **User approval is mandatory before merge.** Only the repository owner/user merges pull requests. Automation and agents do not merge or push to `main`. `main` branch protection is configured and GitHub-verified: PR required, strict required checks `Repository checks (Phase 0 baseline)` and `Detect Windows app sources`, force pushes and deletion blocked, admins enforced. Required approving reviews are currently 0 because GitHub forbids self-approval by the sole owner; add a second reviewer and raise the setting per [docs/security/repository_protection.md](docs/security/repository_protection.md).
 4. **Public-repository hygiene.** Never commit API keys, tokens, credentials, personal data, conversation data, private screenshots, or local configuration; use synthetic examples only. Secret scanning push protection is enabled on this repository (`docs/audit/starting_state.md:281,297`; `WINDOWS_ARCHITECTURE.md:315`).
 5. **Licensing.** Keep the project GPL-3.0, preserve existing GPL notices and fork attribution, and follow [LICENSING_REPORT.md](LICENSING_REPORT.md) before bundling any third-party component (`docs/audit/licensing.md:100-104,249-270`).
 
 ## Not verified in Phase 0
 
-No application build, lint, test, installer generation, CodeRabbit service review, or GitHub Actions run was executed while writing these Phase 0 documents. Static audit claims (including upstream behavior and hosted-runner behavior) are "as written in source or official documentation retrieved 2026-12-20" and are marked where not verified in the audit notes and root documents (`docs/audit/windows_platform_ci.md:409-412,431`; `docs/audit/cua_integration.md:17,464-472`).
+No application build, lint, typecheck, unit test, installer generation, or Windows runtime test exists in Phase 0; Phase 0 GitHub Actions runs only the repository checks (`Repository checks (Phase 0 baseline)` and `Detect Windows app sources`) and skips app jobs, which are never counted as passes. CodeRabbit reviewed PR #1 (manual trigger; automatic review is gated by repository star count) and its findings are addressed in the PR branch; no CodeRabbit approval is claimed. Static audit claims (including upstream behavior and hosted-runner behavior) are "as written in source or official documentation retrieved 2026-12-20" and are marked where not verified in the audit notes and root documents (`docs/audit/windows_platform_ci.md:409-412,431`; `docs/audit/cua_integration.md:17,464-472`).
 
 ## Eight planning questions (summary)
 
@@ -92,10 +99,10 @@ Concise answers; the full evidence-backed answers are in [docs/pr/phase-0-pr-bod
 2. **What must be rewritten:** all Compose UI, Android platform surfaces, the Python host/adapter, prompts, memory implementation, and platform-bound assets (`docs/pr/phase-0-pr-body.md:105-113`).
 3. **How Droid's identity is preserved:** transcribed visual tokens/components/Dash, preserved behavioral contracts, truthful state UI, and brand/attribution notices (`DROID_DESIGN_SYSTEM.md:60-70,162-325,896-1082`; `docs/pr/phase-0-pr-body.md:115-122`).
 4. **How Pi runs without developer tools:** bundled Node 26.15.1 + locked Pi 1.10.0 as Tauri resources; nothing installed at runtime (`WINDOWS_ARCHITECTURE.md:327-351`; `docs/pr/phase-0-pr-body.md:124-134`).
-5. **How CUA Driver is packaged and integrated:** pinned MIT `cua-driver` binaries under a broker-owned private pipe with Pi MCP + approval gate; no `cua-perception`; ADR-005 pending the Phase 1 PoC (`WINDOWS_ARCHITECTURE.md:370-421`; `docs/pr/phase-0-pr-body.md:136-147`).
+5. **How CUA Driver is packaged and integrated:** pinned MIT `cua-driver` binaries managed by the single global `Droid Desktop Controller` and permission broker, one active bounded runtime generation with an exclusive control lease/queue; Pi receives only broker-owned CUA tools (never the driver path/pipe); no `cua-perception`; ADR-005 pending the Phase 1 PoC (`docs/architecture/desktop_control_manager.md`; `docs/architecture/permission_model.md`; `docs/pr/phase-0-pr-body.md` §5).
 6. **Which CUA tests can run on hosted runners:** categories A/B yes; category C only behind a strict per-run interactive-session preflight that fails rather than skips (`IMPLEMENTATION_PLAN.md:109-117`; `docs/pr/phase-0-pr-body.md:149-173`).
 7. **How GitHub Actions builds and tests:** `.github/workflows/ci.yml` with always-on Phase 0 `repo_checks`/`detect_app`, app jobs gated on app sources, SHA-pinned actions, and least privilege (`ci.yml:54-146`; `docs/pr/phase-0-pr-body.md:175-203`).
-8. **Known blockers and risks:** see the hard blockers, R-01…R-29 risk register, and OD-01…OD-14 open decisions in `IMPLEMENTATION_PLAN.md` §15-§16 and `docs/pr/phase-0-pr-body.md:205-284`; CodeRabbit GitHub App authorization and live V3 validation remain unverified.
+8. **Known blockers and risks:** see the hard blockers, R-01…R-29 risk register, and OD-01…OD-14 open decisions in `IMPLEMENTATION_PLAN.md` §15-§16 and `docs/pr/phase-0-pr-body.md` §8. CodeRabbit app is active and PR #1 was reviewed on manual trigger; automatic review is gated by repository star count (<10). Main branch protection is configured and verified, with required approving reviews limited to 0 until a second reviewer exists (`docs/security/repository_protection.md`).
 
 ## License and modification notice
 

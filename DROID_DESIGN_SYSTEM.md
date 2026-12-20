@@ -386,22 +386,24 @@ on `#FFFFFF` and `faint #9E9E9E` on `#FFFFFF` as pairs to check. Until measured:
 **Windows decision (font stack — OD-1 in §11)**
 
 The device font `/product/fonts/GoogleSansFlex-Regular.ttf` is part of a device image, not
-this repository, and cannot be assumed redistributable. The Windows port must either
-bundle a licensed variable font (e.g. Google Sans Flex if legally permitted) or accept a
-fallback whose metrics differ (`docs/audit/design_assets.md:1152-1156`). Until licensing is
-resolved:
+this repository, and is **excluded from the Windows app** (do not bundle or redistribute it).
+Use Segoe UI/system fallback or another permitted, redistributable font for the app and
+pages; text metrics may differ from the device font (`docs/audit/design_assets.md:1152-1156`;
+`LICENSING_REPORT.md` L-11):
 
-- App UI: `--droid-font-ui: "Droid Sans", "Google Sans Flex", "Segoe UI Variable Text", "Segoe UI", Roboto, system-ui, sans-serif;`
+- App UI: `--droid-font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;`
+  (or the selected permitted redistributable font declared first).
 - App monospace and pages monospace:
-  `--droid-font-mono: "Droid Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;`
+  `--droid-font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;`
 - Agent pages keep the Android stack order (`"Droid Sans", "Google Sans", Roboto, system-ui, sans-serif`,
   `droid.css:17`) with `"Segoe UI Variable Text", "Segoe UI"` inserted before `system-ui`
-  on Windows.
+  on Windows; serve the selected app/page font to pages at `/_droid/font.ttf` with its
+  license/attribution.
 - Register weights 400, 500, 600 and 700 exactly as `Theme.kt:106-108` does, so Medium,
   SemiBold and Bold are real weights, not synthetic bold (the source comment at
-  `Theme.kt:100-101` explains this).
-- The app font must never be fetched from the network; bundle it or fall back. Agent pages
-  must not request external fonts either (self-contained page hosting).
+  `Theme.kt:100-101` explains this), for any bundled font that supplies them.
+- The app font must never be fetched from the network. Agent pages must not request external
+  fonts either (self-contained page hosting).
 
 ### 3.2 App type scale (Compose Material 3 `Typography` with overrides)
 
@@ -1317,7 +1319,7 @@ title bar), in CSS px. They are exposed as media queries / `ResizeObserver` toke
 
 | Name | Width | Sidebar | Main content | Right context pane | Settings/Know |
 |---|---|---|---|---|---|
-| **Compact** | 640–899 px | Hidden; opens as a left overlay drawer (300 px, `drawer` background, black 40 % scrim) via `Where` left `ic_menu` button; closes on selection, Esc, or scrim click | Fluid, gutter 16 px; content centered, max measure per surface | Never; pages render inline in the chat column as on Android | Single column: list → detail replaces list (push/pop), like Android |
+| **Compact** | **Below 900 px (including below 640 px, e.g. 320 CSS px at 200 % zoom)** | Hidden; opens as a left overlay drawer (300 px, `drawer` background, black 40 % scrim) via `Where` left `ic_menu` button; closes on selection, Esc, or scrim click | Fluid, gutter 16 px (below 360 px usable width, 12 px); content centered, max measure per surface | Never; pages render inline in the chat column as on Android | Single column: list → detail replaces list (push/pop), like Android; all controls remain reachable without horizontal scroll at 200 % zoom |
 | **Medium** | 900–1199 px | Persistent 264 px, `drawer` background, 1 px `hairline` right border | Fluid, gutter 20 px, max measure per surface, centered in remaining area | Inline (no split) | Settings single 720 column; Know list → detail push/pop |
 | **Expanded** | 1200–1599 px | Persistent 288 px | Chat content max 760 px centered; Home 960; Settings 720 | Optional split for chat "now" when a live page/screen exists: chat column (min 440 px) + page pane (min 420 px, flex; gap 24), so the split fits the 912 px main area at 1200 px (440 + 24 + 420 = 884 px ≤ 912 px; no horizontal scroll). Toggle "Focus" hides the pane; state persists per chat | Know becomes two-pane: note list 320 px + editor flex (min 420 px) |
 | **Wide** | ≥ 1600 px | Persistent 300 px | Same measures centered with generous outer margins | Split on by default for live pages (chat 560 px + page flex, max page 920); assistant can dock right 420 px (§9.6) | Two-pane as expanded |
@@ -1403,11 +1405,11 @@ title bar), in CSS px. They are exposed as media queries / `ResizeObserver` toke
 
 ### 9.5 Screen-by-screen responsive layouts
 
-| Screen | Compact (640–899) | Medium (900–1199) | Expanded / Wide (≥1200) |
+| Screen | Compact (below 900, including below 640) | Medium (900–1199) | Expanded / Wide (≥1200) |
 |---|---|---|---|
 | **Home** | Single column, sidebar in drawer; pinned grid 3 columns (`Home.kt:169-181`), starter rows full width, gutter 16 | Sidebar persistent; content max 960 px centered; pinned grid 4 columns (`repeat(auto-fill, minmax(180px, 1fr))`, max 4) | Content max 960; pinned grid up to 5 columns (min tile width 180 px, gap 10 px); lists keep 960 measure |
 | **Chat "now"** | Four rows; live page inline as `FillPage` (`TurnScreen.kt:522-544`); StepsSheet modal; pull gestures replaced by History button | Same; content max 760 centered | Chat column min 440 / max 760; live page or steps open in the right pane (≥ 1200) with a "Focus" toggle; Dash line remains above the chat column |
-| **Watch ("Do it myself")** | Same four-row shell without the composer: `DashLine(SMALL)`, ringed live screen filling the body, 64 px keyboard/Done/Back bar at the column bottom; Back/Esc closes | Same, centered at 760 measure; screen letterboxed to fit | Same, centered at 760 measure; screen letterboxed to fit; no horizontal scroll |
+| **Take Control / Live Workspace** | Windows replaces Android Watch with input-free **Take Control** and a **read-only Live Workspace**: same four-row shell without the composer; `DashLine(SMALL)` and read-only target frames/status; a prominent Take Control control (agent CUA calls blocked/cancelled; Droid injects no input while the user drives); no Android keyboard/Done/Back bar; Back/Esc returns to chat | Same, centered at 760 measure; read-only frames letterboxed to fit | Same, centered at 760 measure; Live Workspace may dock in the right context pane; no horizontal scroll |
 | **History** | Full column view with `Where` back; turn cards width fluid; attachments `FlowRow` | Content max 760 centered; bottom-pinned "Back to now" becomes a top/edge `KitChip` button (no floating overlay needed with a dedicated History route) | Same 760 measure in main column; opens in the right pane when a chat is visible in a split view (optional) |
 | **Settings family** | Single 720 column; sub-screens push; bottom 16 + safe area | Single 720 column centered | Same 720 column; optional right pane not used; Settings stays a focused form (Android is a single list, `SettingsScreen.kt:74-156`) |
 | **Account** | Engine cards stack full width (`SettingsScreen.kt:259-285`); thinking pills wrap | Max 720 centered; engine cards same full-width rows; thinking pills rows of 4 | Max 720 centered; same components; do not turn engine cards into a 2×2 grid unless tested (identity keeps full-width rows) |
@@ -1506,6 +1508,16 @@ title bar), in CSS px. They are exposed as media queries / `ResizeObserver` toke
   the compact rules when the effective CSS viewport crosses the 900 px breakpoint.
 - The three pointer/gesture substitutions from §6.10 apply everywhere: explicit History
   button, explicit "Not now" action, right-click context menus.
+
+### 9.10 Permission, workspace, and desktop-control surfaces (Windows decision)
+
+These new surfaces use the existing Droid tokens/components (rows, dialogs, chips, `call`/`danger`, `sheet`/`bg`, `hairline`) and are not a new visual language:
+
+- **Permission & Approval settings:** global mode selector (Full Access / Ask) with a clear description of the difference; **Add Workspace Folder** picker/list with read-only or read/write and scope; **Allowed Applications** list with add-from-picker/running-window, per-app allowed actions, and scope; active temporary task grants with expiry/remove; effective-state indicator visible in chat/status.
+- **Approval dialog:** always shows action, target application/file/destination, why the agent needs it, expected consequences/risks, and expiry; allow once / deny / cancel task; never mimics a Windows UAC prompt; focus-safe, keyboard accessible, descriptive for screen readers.
+- **Foreground approval:** distinct high-contrast treatment, audible notification before focus change, explicit warning that focus/real cursor/keyboard may change briefly and restoration is best effort; same descriptive elements.
+- **Desktop-control status:** shows the active lease owner, waiting queue, target app/window, background vs foreground mode, and runtime state without revealing driver paths/pipes to the agent. **Take Control** is input-free and stops agent scheduling; **Live Workspace** is read-only; **Emergency Stop** is prominent in the window/tray and may have an optional user-enabled keyboard shortcut. The four-edge indicator reflects idle / background-working / awaiting-approval / foreground-active / Take Control / stopped without claiming confirmed effects or security authority.
+- **Memory compatibility surfaces:** the existing "What I know about you" screen keeps its source strings/empty/loading/error states; a Pi-compatible memory adapter feeds the same single store (no second notes UI/database).
 
 ---
 
@@ -1692,7 +1704,7 @@ build; compare side by side at the same logical sizes.
 
 | ID | Issue | Evidence | Proposed default in this document | Needs |
 |---|---|---|---|---|
-| OD-1 | **No app font is bundled.** Android reads the device font `/product/fonts/GoogleSansFlex-Regular.ttf` or falls back; pages serve the same file at `/_droid/font.ttf` | `Theme.kt:99-109`; `PageView.kt:354, 408`; design audit `docs/audit/design_assets.md:1152-1156` | Use CSS font stack with Segoe UI Variable/Segoe UI fallback; bundle a licensed variable font only if legally cleared | Owner / legal decision before pixel sign-off |
+| OD-1 | **No app font is bundled.** Android reads the device font `/product/fonts/GoogleSansFlex-Regular.ttf` or falls back; pages serve the same file at `/_droid/font.ttf` | `Theme.kt:99-109`; `PageView.kt:354, 408`; design audit `docs/audit/design_assets.md:1152-1156` | Use CSS font stack with Segoe UI Variable/Segoe UI fallback (or another permitted, redistributable font with license/attribution); never bundle Google Sans Flex; serve selected font at `/_droid/font.ttf` | Owner / design decision before pixel sign-off; no Google Sans Flex packaging |
 | OD-2 | **Switch/check colour inconsistency:** kit code uses periwinkle when on (`Kit.kt:453-459`); kit header and page CSS say ink (`Kit.kt:87`; `droid.css:127-131`) | design audit `docs/audit/design_assets.md:988-995` | Follow Compose kit code for app; keep page CSS verbatim for agent pages | Owner sign-off |
 | OD-3 | **Desktop default input mode and copy:** Android's bar says "Tap to talk" / "Tap to type" (`strings_chat.xml`, `Kit.kt:317-318`) | `ChatScreen.kt:500-503`; `Kit.kt:307-323` | Keep the exact Android strings for identity initially; offer keyboard focus shortcut for typing; revisit copy ("Click to talk") if usability testing requires | Product decision |
 | OD-4 | **No verified dark-theme UI screenshots and no runtime screenshots for most surfaces** (`screens-dark.png` is light; `demo-dark.webp` sampled only, §10.2) | design audit `docs/audit/design_assets.md:1101-1105`; §10.1-10.2 | Capture matrix in §10.4 before pixel sign-off | Phase 3 capture pass |

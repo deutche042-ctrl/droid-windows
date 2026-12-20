@@ -38,10 +38,12 @@ scripts against `WINDOWS_ARCHITECTURE.md` sections 4.2–4.4, 5.2, 8, and 10 and
   (`WINDOWS_ARCHITECTURE.md:201,218,430-437`).
 - **Pipes and protocol:** drain stdout continuously to avoid backpressure; parse
   Pi RPC JSONL on LF only (never split on U+2028/U+2029); write one prompt line;
-  keep stdin ordered; after `agent_settled`, close stdin, drain until exit, wait
-  up to 5 s, then terminate the tree; apply the 300 s no-output stall watchdog;
-  emit a `result` and delete the run directory on every failure path; keep only
-  the last non-blank stderr line (max 300 chars)
+  keep stdin ordered; after `agent_settled`, close stdin and **start the 5 s
+  shutdown deadline while continuing to drain stdout concurrently**; if the
+  deadline expires, terminate the tree, then complete result emission and
+  run-directory cleanup; apply the 300 s no-output stall watchdog; emit a
+  `result` and delete the run directory on every failure path; keep only the
+  last non-blank stderr line (max 300 chars)
   (`WINDOWS_ARCHITECTURE.md:155,355-358`).
 - **Bundled runtime only:** resolve Node, Pi, adapter, and driver from the Tauri
   resource directory. Never run `npm`, `npx`, `apk`, remote installers, `pi

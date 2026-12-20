@@ -37,14 +37,21 @@ sections 8.4 and 15 and `.github/workflows/ci.yml`.
   deterministic and synthetic; do not delete or weaken them
   (`WINDOWS_ARCHITECTURE.md:355-359`; `docs/audit/windows_platform_ci.md:64,143`).
 - **Required coverage:** changes to security/permission boundaries need tests
-  for deny-by-default, Full Access not escalating, foreground approval in Full
-  Access, credential redaction, and agent shell-bypass denial; process changes
-  need Job Object tree-kill/orphan/pipe/stall/lease tests; CUA changes need
-  background-first, refusal-without-auto-escalation, stop/revoke, and Take
-  Control tests; persistence changes need atomic writes, `.bad` recovery,
-  interrupted chats, migration, caps, and cleanup tests; UI changes need
-  keyboard/focus/ARIA/reduced-motion tests where practical, and bug fixes add a
-  regression test (`WINDOWS_ARCHITECTURE.md:411-421,531-556,589-593`).
+  for ordinary authorized actions not prompting in both modes, Ask high-impact
+  prompts/denials, Full Access not escalating or bypassing UAC/foreground,
+  foreground approval/audible notification/descriptive dialog, Add Workspace
+  Folder/Allowed Applications scopes and temporary-grant expiry, credential
+  redaction, and agent shell-bypass denial; process changes need Job Object
+  tree-kill/orphan/pipe/stall/lease tests; CUA changes need single global
+  Desktop Controller lease/queue/timeout/crash recovery, background-first,
+  refusal-without-auto-escalation, WPF focus exception, foreground generation,
+  stop/revoke, and Take Control tests; memory changes need single-store/Pi
+  compatibility round-trip tests; persistence changes need atomic writes, `.bad`
+  recovery, interrupted chats, migration, caps, and cleanup tests; UI changes
+  need keyboard/focus/ARIA/reduced-motion tests where practical, and bug fixes
+  add a regression test (`docs/architecture/permission_model.md` §8;
+  `docs/architecture/desktop_control_manager.md` §11;
+  `docs/architecture/memory_compatibility.md` §7).
 - **Determinism and isolation:** use synthetic examples and mocked providers or
   IPC; never real API keys, network services, or user data in tests. Use fake
   timers for watchdog/lease/debounce behavior and Windows path fixtures. Avoid

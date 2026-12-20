@@ -35,8 +35,11 @@ reviews:
       Treat as high risk: permission or approval bypasses (Full Access used as
       elevation, UAC bypass or automation, skipping mandatory foreground
       approval, cua-driver unrestricted/yolo mode); credential leaks (keys
-      outside Windows Credential Manager/DPAPI, keys in JSON/argv/logs/agent
-      env, unredacted errors); shell execution or generic fs/shell capabilities
+      outside Windows Credential Manager/DPAPI, keys in JSON/argv/logs,
+      unredacted errors, or keys exposed elsewhere in an agent environment).
+      The required DROID_PROVIDER_API_KEY handoff only to the adapter/Pi child
+      environment is compliant, but inheriting it in any tool subprocess
+      (PowerShell, broker shim, droid helper) is a high-risk leak; shell execution or generic fs/shell capabilities
       exposed to the webview or agent pages; cua-driver path, pipe, manifest,
       policy, or approval env exposed to the agent; unsandboxed or orphaned
       child processes; non-atomic or destructive data writes; bundled

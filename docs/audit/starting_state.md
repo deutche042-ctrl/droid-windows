@@ -5,6 +5,8 @@ Scope: compare the local Android reference repository at `<android-reference>` w
 
 All commands against the reference repository were read-only (`git status`, `git branch`, `git log`, `git rev-parse`, `git remote -v`, `git for-each-ref`, `git rev-list`, `git merge-base`, `git ls-remote`, `git stash list`, `git ls-files`, plain file reads). No fetch, pull, checkout, reset, or other write command was run in the reference repository. Outputs that were captured through the repository's `rtk` wrapper are labeled as such; wrapper formatting is noted where it differs from stock git.
 
+**Post-audit update:** the `main` branch-protection observations below describe the state at audit time. During Phase 0 corrections, classic branch protection was configured and verified through the GitHub API; see `docs/security/repository_protection.md` for the current state (PR required, required checks `Repository checks (Phase 0 baseline)` and `Detect Windows app sources`, no force push/deletion, admins enforced; required approving reviews 0 due sole-owner self-approval limit).
+
 ## Summary
 
 - **Local reference HEAD:** `345d42c63c0235076f3a9ce1a7a80200e0c750f2` on branch `main` (`Remove tool-local .ccodeignore accidentally added`, 2026-12-20).

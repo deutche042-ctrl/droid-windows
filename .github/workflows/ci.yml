@@ -83,6 +83,10 @@ jobs:
             'docs/audit/starting_state.md',
             'docs/audit/ui_navigation_chat.md',
             'docs/audit/windows_platform_ci.md',
+            'docs/architecture/permission_model.md',
+            'docs/architecture/desktop_control_manager.md',
+            'docs/architecture/memory_compatibility.md',
+            'docs/security/repository_protection.md',
             '.github/workflows/ci.yml'
           )
 

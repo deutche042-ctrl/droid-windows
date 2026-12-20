@@ -1151,9 +1151,11 @@ constants) before Windows pixel sign-off:
 - **No real dark screenshots** (see §11.2); dark colors are source-only.
 - **No app font bundled.** `AppFont` relies on `/product/fonts/GoogleSansFlex-Regular.ttf`
   on the device (`Theme.kt:103-109`); pages' `/_droid/font.ttf` serves the same file
-  (`PageView.kt:408`). Windows must either bundle a licensed equivalent (e.g. Google Sans
-  Flex if permitted) or choose a fallback; otherwise text metrics differ. The only font in
-  the repo is `page/icons.woff2` (Material Symbols icon font, Apache-2.0 license text).
+  (`PageView.kt:408`). The Windows port **excludes the Android device font Google Sans Flex** and
+  must use Segoe UI/system fallback or another permitted, redistributable font; serve that
+  selected font to pages at `/_droid/font.ttf` with its license/attribution. Text metrics may
+  differ from the device font. The only font in the repo is `page/icons.woff2` (Material
+  Symbols icon font, Apache-2.0 license text).
 - **No `dash.js`** in repo despite the source comment; `Dash.kt` is the only rig/drawing
   implementation. A Windows port needs a faithful port of the Canvas renderer (or the
   upstream website rig, which is outside this repo and not verified here).

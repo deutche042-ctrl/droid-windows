@@ -14,19 +14,26 @@ Review every change against the Droid security and permission boundaries
   personal data, conversation data, private screenshots, or local configuration.
   Examples and tests must use synthetic values only.
 - **Credential boundary:** provider keys belong in Windows Credential Manager or
-  DPAPI-protected files (`%LOCALAPPDATA%\Droid\secrets\`). Keys may be handed to
-  the agent only through the child environment (`DROID_PROVIDER_API_KEY`), never
+  DPAPI-protected files (`%LOCALAPPDATA%\Droid\secrets\`). The key may be handed
+  only to the adapter/Pi child process through its environment
+  (`DROID_PROVIDER_API_KEY`); it must be stripped from every tool subprocess
+  (PowerShell, broker shim, `droid` helper) or the shell stays disabled. Never
   in `settings.json`, conversations, `later.json`, `provider.json`, per-run
   `models.json`, argv, logs, audit logs, crash dumps, UI persistence, or error
   text. `provider.json` holds a key reference or has-key flag, never the key.
   Removing a provider or app data deletes the credential entries; deleting a
-  chat does not (`WINDOWS_ARCHITECTURE.md:145,255-315,550-556`).
-- **Permission model:** Full Access suppresses routine Droid prompts only for
-  non-foreground, low-risk, in-manifest background actions. It must not widen
-  the CUA manifest/policy, enable `unrestricted` mode, bypass UAC, or skip
-  foreground approval. Ask mode pauses state-changing calls and defaults to
-  deny on timeout or close. Emitting a fake UAC dialog or attempting to automate
-  the secure desktop is a blocker (`WINDOWS_ARCHITECTURE.md:398-409,550-556`).
+  chat does not (`WINDOWS_ARCHITECTURE.md` §7; `docs/architecture/permission_model.md` §5).
+- **Permission model:** `docs/architecture/permission_model.md` is the source of truth.
+  Both Full Access and Ask allow ordinary authorized work autonomously
+  (`Add Workspace Folder`, `Allowed Applications`, normal commands, permitted
+  observation/screenshots, memory). Ask additionally requires approval before
+  important/sensitive/destructive/externally consequential actions. Full Access
+  is not unlimited silent access: it must not widen scopes/manifest/policy,
+  enable `unrestricted` mode, bypass UAC, or skip foreground approval.
+  Foreground takeover always requires explicit approval, audible notification, and a
+  descriptive dialog (action, target app/file/destination, reason, consequences/risks).
+  Emitting a fake UAC dialog or attempting to automate the secure desktop is a
+  blocker (`WINDOWS_ARCHITECTURE.md` §9; `docs/architecture/permission_model.md`).
 - **UAC and privilege:** one standard-user process tree. No admin manifest,
   Windows service, privileged helper, stored admin token, `runas` reuse,
   Highest-level scheduled task, or Android self-grant ported as silent
@@ -34,13 +41,24 @@ Review every change against the Droid security and permission boundaries
   through the standard Windows UAC prompt; cancellation is reported as failure
   and never retried through another channel (`WINDOWS_ARCHITECTURE.md:540-542`;
   `docs/audit/permissions_settings.md:14-21,383-397`).
-- **CUA broker ownership:** the Rust broker is the only owner of the
+- **Droid Desktop Controller:** one authoritative controller owns the shared
+  desktop, one active bounded `cua-driver` runtime generation, and an exclusive
+  desktop-control lease/queue. Flag any per-conversation independent CUA
+  controller/daemon, missing lease timeout/crash recovery, abandoned-owner lock,
+  or blocking of non-CUA work behind the desktop lease
+  (`docs/architecture/desktop_control_manager.md`).
+- **CUA broker ownership:** the Rust controller/broker is the only owner of the
   `cua-driver` daemon, manifest, policy, pipe, approvals, and stop/Take Control.
-  Keep the driver off `PATH` and outside the agent workspace; never expose the
-  pipe name, manifest/policy paths, or broker environment to Pi or the agent.
+  Pi receives only broker-owned CUA tools, never the driver path or private pipe
+  name. Keep the driver off `PATH` and outside the agent workspace; never expose
+  the pipe name, manifest/policy paths, or broker environment to Pi or the agent.
   Gate or deny agent shell commands that reference the driver or pipe. Never
-  bundle `cua-perception` or run the upstream `install.ps1`
-  (`WINDOWS_ARCHITECTURE.md:374-421`; `docs/audit/cua_integration.md:39-40`).
+  bundle `cua-perception` (unconditional exclusion) or run the upstream
+  `install.ps1` (`WINDOWS_ARCHITECTURE.md` §9; `docs/audit/cua_integration.md:39-40`).
+- **Memory boundary:** preserve the single canonical memory store and the
+  Pi-compatible broker memory adapter; flag any duplicate memory store, silent
+  empty learned section caused by engine mismatch, or parity claim without
+  Phase 4/7 tests (`docs/architecture/memory_compatibility.md`).
 - **Webview/IPC boundaries:** the frontend talks to Rust only through typed,
   validated commands/events. Do not expose shell, filesystem, credentials, raw
   process control, or the CUA pipe to the UI webview, and do not register

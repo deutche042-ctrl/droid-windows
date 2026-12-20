@@ -20,14 +20,17 @@ not a phone-width shell in a window.
   icons or project drawables; do not introduce unlicensed assets or vendor logos.
   Keep the independent-project trademark disclaimer (`DROID_DESIGN_SYSTEM.md:349-384`;
   `docs/audit/licensing.md:185-189,260`).
-- **Desktop layout rules:** respect the breakpoints compact 640–899, medium
-  900–1199, expanded 1200–1599, wide ≥1600, and the 640×560 minimum window. Keep
-  the four-row main-column grammar (`Where` → `DashLine` → body → composer),
-  centered max measures, no horizontal app scroll except code/tables/`pre`,
-  composer anchored at the bottom, compact sidebar drawer overlay, and dialogs
-  as bottom sheets below 900 px / centered modals at ≥900 px with focus trap,
-  Esc/scrim dismiss, and Enter activating the default
-  (`WINDOWS_ARCHITECTURE.md:464-488`; `DROID_DESIGN_SYSTEM.md:1215-1461`).
+- **Desktop layout rules:** respect the breakpoints compact below 900 (including
+  below 640 CSS px, e.g. 320 CSS px at 200% zoom), medium 900–1199, expanded
+  1200–1599, wide ≥1600, and the 640×560 minimum window. Keep the four-row
+  main-column grammar (`Where` → `DashLine` → body → composer), centered max
+  measures, no horizontal app scroll except code/tables/`pre`, composer anchored
+  at the bottom, compact sidebar drawer overlay, and dialogs as bottom sheets
+  below 900 px / centered modals at ≥900 px with focus trap, Esc/scrim dismiss,
+  and Enter activating the default. Windows replaces Android Watch with
+  input-free Take Control and read-only Live Workspace; include the permission
+  settings/approval/status surfaces from `DROID_DESIGN_SYSTEM.md` §9.10
+  (`WINDOWS_ARCHITECTURE.md` §12; `DROID_DESIGN_SYSTEM.md` §9.3, §9.5, §9.10).
 - **Preserve state:** collapsing or expanding the right pane must not reset
   page or chat state; resizing must not reset React state. Persist window size,
   position, maximized state, selected chat, scroll positions, split-pane

@@ -374,33 +374,14 @@ only.
 
 ### 1.10 Requirements for the Windows port (preserve, do not duplicate)
 
-- **Keep Claude Code's own memory as the single memory system.** The port's Linux environment
-  must keep the same paths (`/root/.claude/CLAUDE.md`,
-  `/root/.claude/projects/-root/memory/MEMORY.md` + notes) and the same read/edit/delete
-  semantics. Do **not** create a separate Windows-side notes store, index, or sync that diverges
-  from the files the engines see. The memory page is a view over those files.
-- The screen must: read instructions + notes on entry; strip frontmatter for display/edit and
-  reattach on save; list index entries in index order followed by unlisted `.md` files sorted;
-  allow editing the instructions and each note; allow deleting a note (with confirmation) and
-  removing its line from `MEMORY.md`; reload after any save/delete/close; show the empty,
-  loading, and error states above.
-- Index rewrite semantics and the `grep -vF "(<filename>)"` removal are the reference behavior;
-  a port can implement them as file operations rather than shell if it preserves the same
-  effect, but must preserve: file delete + index line removal, top-level `.md` only, ignoring
-  `MEMORY.md`, and empty directory → empty list with no error.
-- The owner's instructions must remain the file every engine receives at run start
-  (`system.md` + `CLAUDE.md` / combined `AGENTS.md`); keep `phone-agent`'s per-run writing and
-  `install.sh`'s seed/symlink behavior (or equivalent) so edits made in the memory page reach
-  the agent on the next run.
-- Android-only dependencies here: Compose UI (`DocScreen`, `KnowScreen`, `SubScreen`, `KitRow`,
-  `BasicTextField`), `Dispatchers.IO`, `LocalContext`, `Toast`, `rememberHaptic`, IME/nav-bar
-  insets. Storage access goes through `Host`/`Backend` shell commands (`su`/bridge in Android;
-  Windows analogue: the port's own Linux-environment execution bridge — e.g. whatever launches
-  `enter.sh`/`phone-agent` on Windows — must expose the same `read/write/memory/delete`
-  operations). No native Android file APIs are used for the memory files themselves.
-- Watch out for: `frontmatter` only accepts `---\n` (LF) delimiting; `HostBackend` paths assume
-  POSIX shell quoting `'…'` + `$$` temp suffix; `ls -1`/`grep -vF` availability in the Linux
-  environment.
+- **Keep the existing memory feature as the single memory system.** Preserve the owner instructions (`CLAUDE.md`) and the memory directory (`MEMORY.md` index + one `.md` note per memory) with the same read/edit/delete semantics, under the native Windows agent home: `%LOCALAPPDATA%\Droid\agent\home\.claude\CLAUDE.md` and `%LOCALAPPDATA%\Droid\agent\home\.claude\projects\-root\memory\` (`docs/architecture/memory_compatibility.md`). Do **not** create a separate Windows-side notes store, database, index, cache, sync job, or vector store that diverges from the files the engine sees. The memory page is a view over those files.
+- **Claude-specific gap:** the automatic learned-note writing is attributed to Claude Code; Pi does not automatically read/write the Claude memory directory. Pi must receive the current owner instructions in its per-run `AGENTS.md` plus a generated view of the canonical memory index, and must read/update learned notes through a Droid broker-owned memory tool backed by the Rust host's `read`/`write`/`memory`/`delete` operations on the same store. Exact Pi extension/tool registration and path resolution are Phase 4 verification gates; no Pi memory parity is claimed until the tests in `docs/architecture/memory_compatibility.md` §7 pass (`docs/audit/memory_pages_voice_notifications.md:314-318`).
+- The screen must: read instructions + notes on entry; strip frontmatter for display/edit and reattach on save; list index entries in index order followed by unlisted `.md` files sorted; allow editing the instructions and each note; allow deleting a note (with confirmation) and removing its line from `MEMORY.md`; reload after any save/delete/close; show the empty, loading, and error states above. If the canonical store is empty, show the exact Android empty-state copy honestly; the learned section must not appear empty merely because Pi is the default engine.
+- Index rewrite semantics and the `grep -vF "(<filename>)"` removal are the reference behavior; implement them as Rust host file operations with the same effect: file delete + index line removal, top-level `.md` only, ignoring `MEMORY.md`, empty directory → empty list with no error. Writes are atomic (temp + replace), LF-only, and preserve a `.bad` copy on parse failure.
+- The owner's instructions must remain the file every engine receives at run start (`system.md` + `CLAUDE.md` / combined `AGENTS.md` in the isolated per-run agent dir); edits made in the memory page reach Pi on the next run. The single memory file set is shared across conversations; per-run `AGENTS.md`/agent dir (system brief + owner instructions + memory-index view, models/settings/extension files) is session-specific and deleted at turn end (`docs/architecture/memory_compatibility.md` §6).
+- **Migration/compatibility:** Android memory/instruction files imported as a user action map into the canonical Windows layout preserving file names, frontmatter, index order, and contents; normalize only line endings to LF, verify every file, report conflicts, and back up originals rather than silently overwriting. No automatic device migration is defined; see `docs/architecture/memory_compatibility.md` §5.
+- Android-only dependencies here: Compose UI (`DocScreen`, `KnowScreen`, `SubScreen`, `KitRow`, `BasicTextField`), `Dispatchers.IO`, `LocalContext`, `Toast`, `rememberHaptic`, IME/nav-bar insets. Storage access goes through the Python/Linux host commands on Android; on Windows the Rust host exposes the same `read`/`write`/`memory`/`delete` operations directly on the canonical files. No Android file APIs or Linux bridge are used on Windows.
+- Watch out for: `frontmatter` only accepts `---\n` (LF) delimiting; Windows host paths use native resolution and canonicalization; PowerShell/file operations must not convert LF to CRLF; `ls -1`/`grep -vF` are replaced by host file enumeration/filtering with identical observable behavior.
 
 ---
 
@@ -840,7 +821,7 @@ Header comment lists the API and the tap rule (`droid.js:1-12`). Implementation:
 | `WebViewClient.onRenderProcessGone` (`PageView.kt:389-395`) | renderer crash API | `CoreWebView2.ProcessFailed` (recreate WebView on crash) |
 | `dispatchTouchEvent`/`InputConnectionWrapper` tap detection (`PageView.kt:280-299`) | MotionEvent / editor commits | WebView2 `AcceleratorKeyPressed`?/JS pointer/keydown/input events or `WebMessageReceived` pings from an injected listener to update `lastInputAt`; `Drop`/pointer events on parent WinUI/WPF control |
 | `PixelCopy.request` still capture (`PageView.kt:619-650`) | copies window pixels | `CoreWebView2.CapturePreviewAsync` (bitmap) saved as JPEG; or render via `PrintToPdf`/WIC |
-| Product font `/product/fonts/GoogleSansFlex-Regular.ttf` (`PageView.kt:408`) | Android system product font | Bundle the font asset (or ship a redistributable equivalent) and serve at `/_droid/font.ttf`; licence must be verified before redistributing |
+| Product font `/product/fonts/GoogleSansFlex-Regular.ttf` (`PageView.kt:408`) | Android system product font | Do not bundle the device-specific Google Sans Flex font. Use Segoe UI/system fallback or another permitted, redistributable font for the app and pages, and serve the selected font to pages at `/_droid/font.ttf` with its license/attribution (`DROID_DESIGN_SYSTEM.md` §3; `LICENSING_REPORT.md` Google Sans Flex exclusion) |
 | `Intent`/`Uri`/`PackageManager` link opening (`PageView.kt:666-711`) | Android intents (`intent:` URIs, tel:, geo:, mailto:) and "not Droid itself" | Windows URL handlers: `mailto:`/`tel:` via `ShellExecute`, `https:` via default browser; `intent:` has no Windows meaning (drop or map to app-provided schemes); block self-launch of Droid's own internal deep links |
 | `PageActivity` (`PageActivity.kt:52-165`, manifest `:94-100`) | separate Activity with own task | separate top-level window (page title bar, Back, fill, `droid` message composer) |
 | `FloatPage` `WindowManager` `TYPE_APPLICATION_OVERLAY` (`FloatPage.kt:52-145`) | overlay permission + `SYSTEM_ALERT_WINDOW` `appops` self-grant (`Surfaces.kt:171-177`) | borderless always-on-top (or normal) small window holding a WebView2; no global overlay permission on Windows; if port needs "float over other apps", a topmost window is the analogue (behavior vs focus/primary screen must be designed) |
