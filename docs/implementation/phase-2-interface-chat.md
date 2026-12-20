@@ -37,11 +37,16 @@ Terminology note: this phase is the Phase 2 "Droid visual interface and core cha
 
 ### 1.4 Tests
 
-- `src/App.test.tsx` — host connecting/error/retry, real shell ready state, conversation list/loading/error/retry, conversation selection, rapid switching stale-response handling, new conversation, sidebar desktop/compact/Escape behavior, Enter vs Shift+Enter and repeated-send prevention, message/code copy, streaming stop/cancel, send error/retry, attachments add/remove/submit, composer draft/attachment preservation on conversation creation failure, active-run cancellation across conversation switching, starter prompts and preview labelling.
-- `src/components/Markdown.test.tsx` — Markdown blocks/inline rendering, code-block copy, unsafe links/raw HTML safety, long messages/list nesting.
-- `src/lib/chat/markdown.test.ts` — parser and format helper coverage.
-- `src/lib/chat/chatService.test.ts` — production unavailable-service behavior, default selection, preview streaming/failure behavior.
+- `src/App.test.tsx` — host connecting/error/retry, real shell ready state, conversation list/loading/error/retry, conversation selection, rapid switching stale-response handling, new conversation, sidebar desktop/compact/Escape behavior, compact drawer focus containment/restoration, Enter vs Shift+Enter and repeated-send prevention, message/code copy and clipboard failure feedback, streaming follow/preserve scroll behavior, streaming stop/cancel, send error/retry bound per failed message, conversation-scoped failure isolation, loading-conversation submission guard, concurrent initial-send guard, title synchronization, stop-before-acceptance draft preservation, cancellation target/cleanup/rejection tracking, attachments add/remove/submit, composer draft/attachment preservation on conversation creation failure, active-run cancellation across conversation switching, starter prompts and preview labelling.
+- `src/components/Markdown.test.tsx` — Markdown blocks/inline rendering, code-block copy and clipboard failure feedback, unsafe links/raw HTML safety, long messages/list nesting, unmatched-delimiter stress behavior.
+- `src/lib/chat/markdown.test.ts` — parser and format helper coverage, including longer code fences containing shorter inner fences.
+- `src/lib/chat/chatService.test.ts` — production unavailable-service behavior, default selection, preview streaming/failure/cancellation behavior.
+- `src/styles/global.css.test.ts` — responsive empty-state shrink/scroll, message-action contrast opacity, and forced-colors composer focus outline regressions.
 - Existing Phase 1 tests remain: `src/lib/ipc.test.ts` and `src/components/ErrorBoundary.test.tsx`.
+
+### 1.5 CodeRabbit review corrections
+
+Commit `5478eb61a78b70863a9dfae51dc784fae2af21c9` addresses all 16 inline CodeRabbit findings on PR #3 plus the review-body cancellation architecture note: compact drawer focus management, streaming scroll following, per-message retry identity, linear-time Markdown inline tokenization, clipboard error feedback, conversation-scoped failures, loading-conversation and concurrent-submission guards, title synchronization, stop-before-acceptance draft safety, turn-scoped cancellation cleanup and cancellation tracking, fixture stream cancellation, code-fence delimiter lengths, responsive empty-state scrolling, copy contrast, and forced-colors composer focus. No finding was rejected; live-provider turn-identity reconciliation beyond the Phase 2 boundary remains explicitly a Phase 3 concern.
 
 ## 2. File map
 
@@ -75,7 +80,7 @@ Verification for this branch is executed on GitHub-hosted `windows-2025` runners
 - `Dependency review (pull requests)`
 - `Build Windows x64 NSIS installer` remains skipped because the bundled Pi runtime prerequisites do not exist yet.
 
-Commit `6ac2216ff5609014455f894fa5eb41f500122d55` (the composer draft-preservation and active-run cancellation fixes plus their regression tests) passed GitHub Actions run [50621009232](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50621009232) with `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` all `success`; `Build Windows x64 NSIS installer` was `skipped` (bundled Pi runtime prerequisites absent). This implementation record is committed after that run; the pull request description records the final documentation commit's own GitHub Actions run. Local builds/tests were not run; all validation is on GitHub-hosted infrastructure.
+Commit `5478eb61a78b70863a9dfae51dc784fae2af21c9` (including the CodeRabbit review corrections and regression tests) passed GitHub Actions run [50625086486](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50625086486) with `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` all `success`; `Build Windows x64 NSIS installer` was `skipped` (bundled Pi runtime prerequisites absent). This implementation record is committed after that run; the pull request description records the final documentation commit's own GitHub Actions run. Local builds/tests were not run; all validation is on GitHub-hosted infrastructure.
 
 ## 4. Known limitations and deferred work
 
