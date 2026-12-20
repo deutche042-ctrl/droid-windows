@@ -125,7 +125,7 @@ pub fn make_title(prompt: &str) -> String {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .unwrap_or("New chat");
-    let trimmed = line.trim_end_matches(|ch: char| matches!(ch, '.' | '!' | '?' | ',' | ';' | ':'));
+    let trimmed = line.trim_end_matches(['.', '!', '?', ',', ';', ':']);
     let mut chars = trimmed.chars();
     let Some(first) = chars.next() else {
         return "New chat".to_string();
@@ -179,15 +179,14 @@ impl Store {
     pub fn load(path: PathBuf) -> Self {
         let mut conversations = Vec::new();
         if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(text) => match serde_json::from_str::<Vec<Conversation>>(&text) {
+            if let Ok(text) = fs::read_to_string(&path) {
+                match serde_json::from_str::<Vec<Conversation>>(&text) {
                     Ok(parsed) => conversations = parsed,
                     Err(_) => {
                         let bad = path.with_extension("bad");
                         let _ = fs::copy(&path, bad);
                     }
-                },
-                Err(_) => {}
+                }
             }
         }
         Self {

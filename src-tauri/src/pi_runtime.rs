@@ -41,7 +41,7 @@ pub struct RuntimeStatus {
     pub pi_version: Option<String>,
 }
 
-struct RuntimePaths {
+pub struct RuntimePaths {
     node_exe: PathBuf,
     pi_cli: PathBuf,
     adapter_js: PathBuf,
