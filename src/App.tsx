@@ -3,6 +3,7 @@ import { ChatView } from "./components/ChatView";
 import { PlusIcon, RetryIcon, SidebarIcon } from "./components/Icons";
 import { Sidebar } from "./components/Sidebar";
 import type { HostConnectionState } from "./components/Sidebar";
+import { ProviderSetup } from "./components/ProviderSetup";
 import { useChatController } from "./hooks/useChatController";
 import { useIsCompact } from "./hooks/useIsCompact";
 import { createDefaultChatService } from "./lib/chat/chatService";
@@ -28,9 +29,11 @@ interface AppProps {
 export default function App({ service: injectedService }: AppProps = {}) {
   const isCompact = useIsCompact();
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const providerButtonRef = useRef<HTMLButtonElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isCompact);
   const [hostState, setHostState] = useState<HostConnectionState>({ status: "connecting" });
   const [hostAttempt, setHostAttempt] = useState(0);
+  const [providerOpen, setProviderOpen] = useState(false);
   const [service] = useState<ChatService>(() => injectedService ?? createDefaultChatService());
   const controller = useChatController(service);
 
@@ -135,8 +138,15 @@ export default function App({ service: injectedService }: AppProps = {}) {
         onSelectConversation={handleSelectConversation}
         onNewConversation={handleNewConversation}
         onRetryConversations={() => void controller.loadConversations()}
+        onOpenProvider={() => setProviderOpen(true)}
+        providerButtonRef={providerButtonRef}
         hostState={hostState}
         openerRef={menuButtonRef}
+      />
+      <ProviderSetup
+        open={providerOpen}
+        onClose={() => setProviderOpen(false)}
+        returnFocusRef={providerButtonRef}
       />
       <div className={sidebarOpenClass.length > 0 ? "app-main-column app-main-column--sidebar-open" : "app-main-column"}>
         <header className="topbar">

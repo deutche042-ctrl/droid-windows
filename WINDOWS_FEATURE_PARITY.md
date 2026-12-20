@@ -30,6 +30,31 @@ Phase 2 (`phase-2/droid-interface-chat`, `docs/implementation/phase-2-interface-
 
 No other feature ID is claimed as implemented by Phase 2.
 
+### Phase 3 implementation status (2026-12-20)
+
+Phase 3 (`phase-3/pi-runtime`, `docs/implementation/phase-3-pi-runtime.md`) partially implements the Pi runtime/provider/packaging subset below. Evidence: Node adapter/provider protocol tests (`pi-runtime/adapter/tests/`, including recorded Pi fixtures), actual pinned Pi CLI + bundled Node + credential-free loopback mock endpoint integration test, Rust unit tests in `src-tauri/src/{credentials,store,provider,pi_runtime,atomic_file,process_tree}.rs`, frontend host-service/provider-setup/compact-sidebar tests, and the GitHub Actions `pi_adapter` and `build_windows_x64` jobs (including installed NSIS nested-resource and `--runtime-check` verification). Real paid-provider calls and interactive GUI acceptance were not run in CI.
+
+| ID | Status in Phase 3 | Evidence / remaining gap |
+|---|---|---|
+| PI-01 | Partial | Production default `ChatService` is host-backed and invokes the bundled Pi Agent; Phase 3 uses the verified RPC provider `droid-custom`. |
+| PI-02 | Partial | Build-time staged portable Node 26.15.1 + locked Pi 1.10.0; no runtime npm/installer/update; installed nested resource layout verified; full license inventory pending. |
+| PI-03 | Partial | `models.json` generation matches the documented provider/model/thinking map contract and makes edited selected-model limits authoritative; provider generation store implemented, legacy snapshot migration deferred. |
+| PI-04 | Partial | Per-turn adapter starts without spawning Pi, is assigned to a host-owned kill-on-close Job Object, and spawns Pi only after the valid host start/prompt handshake, so Pi and descendants inherit Job membership; `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, env-only key; all Pi built-in tools disabled (`defaultTools: []`) because path guard is not available, so tool-subprocess key stripping is not claimed. |
+| PI-05 | Partial | Adapter translates text deltas/final text/tool events/errors/session ids over strict LF-only JSONL with UTF-8 stream decoding and bounded last-stderr-line diagnostics; rich Android step-presentation UI deferred. |
+| PI-06 | Partial | Turn lifecycle, 300 s watchdog, Job Object tree termination, stale/run dir cleanup, durable completion/error reporting, cancellation and crash handling implemented and tested; warm-process pooling deferred. |
+| PI-07 | Partial | Instructions (`AGENTS.md`) and stable session mapping/restart persistence implemented with write-before-memory and mapping-failure surfacing; full Android memory/instructions parity deferred. |
+| PI-08 | Partial | Runtime status verifies staged/installed resources and reports truthful unavailable/ready/degraded states with explicit store/provider errors; installed `Droid.exe --runtime-check` verified in CI. |
+| PROV-02 | Partial | Provider model selection and thinking level persisted in immutable provider generations; multi-engine catalog deferred. |
+| PROV-03 | Partial | React Provider setup dialog supports name/API/Base URL/key/model/discovery/test/save, selected-model limits, focus trap/background inert/focus restore, conditional key clearing; no manual JSON required. |
+| PROV-04 | Partial | URL policy (HTTPS; credential-free loopback HTTP including IPv6 `[::1]`), strict validation, key redaction, credential-origin binding, transactional config+credential generations preserving previous on failure; legacy snapshot migration deferred. |
+| PROV-06 | Partial | `/models` discovery and configuration test via bundled Node helper with timeout, incremental 4 MB cap, redirect policy and Job Object ownership; capability probing not claimed. |
+| SESS-01 | Partial | Phase 3 focused conversation store at `conversations.json` with Windows-safe atomic replacement (`MoveFileExW`), transactional pair commits, interrupted `streaming` recovery to `error`/`Interrupted`, and read-only preservation on failed `.bad` backup; broader cross-platform data migration is not part of the current Windows product scope. |
+| SESS-02 | Out of current scope | Phase 3 message/conversation camelCase schema implemented for the frontend and Windows-native persistence is the current product behavior. Android-exported conversation JSON import is explicitly excluded from the current release: not implemented or supported, not assigned to Phase 4 or any future phase, and has no committed delivery date. It may be reconsidered after a month or more at the product owner's discretion, or permanently omitted. |
+| SESS-03 | Partial | Stable conversation-to-Pi session ids persisted transactionally in `sessions.json`; forget/delete UI deferred. |
+| CHAT-07 | Partial | Runtime/Pi error messages surfaced as failed assistant messages and accessible host errors; transcript save failures are reported as errors rather than live success; full Android error mapping deferred. |
+
+No other feature ID is claimed as implemented by Phase 3.
+
 ### Parity status legend
 
 | Status | Meaning in this document |
@@ -144,7 +169,7 @@ Notes on the summary:
 
 | ID | Android feature | Status | Phase | Windows approach | Notes |
 |---|---|---|---|---|---|
-| CHAT-01 | Message kinds and turn model | Port | 2 | Reuse the same message kinds and turn-opener rule in the TypeScript/Rust conversation model, persisted in `conversations.json` with the same JSON keys | Enables importing Android-format conversation files if ever exported; no Android APIs involved. |
+| CHAT-01 | Message kinds and turn model | Port | 2 | Reuse the same message kinds and turn-opener rule in the Windows-native TypeScript/Rust conversation model, persisted in `conversations.json` with Windows-native schema | Windows-native persistence only; Android-exported conversation JSON import is explicitly out of current scope (not implemented or supported, no committed phase/date). |
 | CHAT-02 | Turn grouping / work log folding | Port | 3 | Port `buildItems` logic to TypeScript/Rust; same fold rules (STEP/NOTE→Steps, PAGE before steps, DASH dropped, live empty row) | Pure logic; existing `Items.kt:31-69` is the specification. |
 | CHAT-03 | Native Markdown renderer | Port | 3 | Port the custom block/inline parser rules and layout to React components (or a tested TS Markdown renderer matching the same subset); code Copy uses OS clipboard, tables scroll horizontally, shown images/files render as cards | Keep behavior parity for code copy check, table header shading, heading/list indentation, link handling (`open` local file vs URL). |
 | CHAT-04 | HTML-vs-Markdown split and plain-text conversions | Port | 3 | Port `hasHtml`, `segments`, `htmlToText`, `pageTitle`, `namedPaths`, `segmentsJson` as pure functions with the existing test cases from `PagesTest` as regression specs | Must stay identical so answers split/render the same and notifications/voice/search use the same text. |
@@ -202,7 +227,7 @@ Notes on the summary:
 | ID | Android feature | Status | Phase | Windows approach | Notes |
 |---|---|---|---|---|---|
 | SESS-01 | Conversation store and JSON persistence | Port | 2 | Same debounced whole-file JSON with atomic temp+fsync+rename and `.bad` recovery in `%LOCALAPPDATA%\Droid\conversations.json` (path to be confirmed in the architecture doc); same message schema | Reuse `StoreTest` cases as spec; Windows rename over existing file semantics need explicit replace handling. |
-| SESS-02 | Conversation/message schema and migration rules | Port | 2 | Same fields, defaults, unknown-kind skipping, missing/blank engine → Claude, unknown non-blank engine id → Pi via `Engine.of`, `running:true` → STATUS "Interrupted", attachment source flags, `makeTitle` rules | Enables reading exported/Android-format chats with no loss. |
+| SESS-02 | Conversation/message schema and migration rules | Defer | Not scheduled | Current product uses its Windows-native conversation persistence behavior only. Android-exported conversation JSON import is explicitly out of current Windows product scope: not implemented or supported, not assigned to Phase 4 or any future phase, and no committed delivery date; optional product-owner reconsideration after a month or more or permanent omission. | Retained only as a historical Android feature reference; this is an explicit scope exclusion, not an implementation claim. |
 | SESS-03 | Engine session ids, existence check, forget/delete | Adapt | 4 | Keep `Engine` session-id regexes and `Conv.sessionId`; implement existence checks and delete for each Windows engine's actual session store (Pi sessions in app data; Claude/Codex/OpenCode Windows CLI stores as available — not verified) | Deletion must remove engine session, chat record, attachments, app folder, stills, notifications, wakes as in `AgentService.kt:52-66`. |
 | SESS-04 | Chat management actions (rename, pin, compact, share, delete, delete all, Not now) | Adapt | 3 | React menu/context menu with same actions; Share copies transcript to clipboard or opens Windows share; Delete/Delete-all confirm; Compact sends `/compact` when supported and session exists; Not now with Undo; cleanup calls host | Keep `not_now` semantics (set-aside until newer message); delete-all cleanup list matches Android. |
 | SESS-05 | History rendering details (ordering, time labels, stills, copy/select) | Rewrite | 3 | React history implementing same grouping, gap spacing, time labels via Intl/Windows 12/24h, still previews, right-click Copy/Select text | Long-press menus become context menus. Date/time labels use OS locale (`Intl.DateTimeFormat`). |

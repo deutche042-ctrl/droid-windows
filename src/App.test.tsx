@@ -11,6 +11,38 @@ vi.mock("./lib/ipc", async (importOriginal) => {
   };
 });
 
+vi.mock("./lib/providers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./lib/providers")>();
+  return {
+    ...actual,
+    getRuntimeStatus: vi.fn(async () => ({
+      state: "ready",
+      message: "Pi runtime is ready.",
+      nodeAvailable: true,
+      piAvailable: true,
+      adapterAvailable: true,
+      providerConfigured: true,
+      piVersion: "1.10.0",
+    })),
+    getProvider: vi.fn(async () => ({
+      name: "Example",
+      baseUrl: "https://api.example.com/v1",
+      api: "openai-completions",
+      model: "model-a",
+      contextWindow: 32000,
+      maxTokens: 4096,
+      reasoning: true,
+      thinkingLevels: ["off", "low", "high"],
+      thinkingLevel: "off",
+      models: [],
+      hasApiKey: false,
+    })),
+    saveProvider: vi.fn(),
+    fetchProviderModels: vi.fn(async () => []),
+    testProvider: vi.fn(),
+  };
+});
+
 import App from "./App";
 import { createPreviewChatService } from "./lib/chat/fixtureService";
 import type { ChatMessage, Conversation } from "./lib/chat/types";
@@ -489,6 +521,25 @@ describe("Droid desktop interface", () => {
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("opens provider setup from the compact sidebar and restores focus to its trigger", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 800 });
+    const { service } = createFakeChatService();
+    render(<App service={service} />);
+    await screen.findByText(/Host ok · v0\.1\.0/);
+    fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+    const providerButton = screen.getByRole("button", { name: "Provider setup" });
+    providerButton.focus();
+    fireEvent.click(providerButton);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    const sidebar = document.getElementById("conversation-sidebar");
+    expect(sidebar).toHaveAttribute("inert");
+    fireEvent.click(screen.getByRole("button", { name: "Close provider setup" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(sidebar).not.toHaveAttribute("inert");
+    await waitFor(() => expect(providerButton).toHaveFocus());
   });
 
   it("follows growing assistant content only while the user is at the bottom", async () => {

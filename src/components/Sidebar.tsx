@@ -23,6 +23,8 @@ interface SidebarProps {
   onSelectConversation: (id: string) => void;
   onNewConversation: () => void;
   onRetryConversations: () => void;
+  onOpenProvider?: () => void;
+  providerButtonRef?: RefObject<HTMLButtonElement | null>;
   hostState: HostConnectionState;
   openerRef?: RefObject<HTMLElement | null>;
 }
@@ -69,6 +71,8 @@ export function Sidebar({
   onSelectConversation,
   onNewConversation,
   onRetryConversations,
+  onOpenProvider,
+  providerButtonRef,
   hostState,
   openerRef,
 }: SidebarProps) {
@@ -222,6 +226,11 @@ export function Sidebar({
       </div>
 
       <div className="sidebar__footer">
+        {onOpenProvider !== undefined && (
+          <button ref={providerButtonRef} type="button" className="text-button sidebar__provider" onClick={onOpenProvider}>
+            Provider setup
+          </button>
+        )}
         {hostState.status === "connecting" && (
           <p className="host-status" role="status">
             Connecting to the Droid host…

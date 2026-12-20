@@ -1,3 +1,4 @@
+import { createHostChatService } from "./hostService";
 import { createPreviewChatService } from "./fixtureService";
 import type {
   ChatService,
@@ -51,7 +52,7 @@ export function createDefaultChatService(): ChatService {
   if (import.meta.env.DEV && import.meta.env.VITE_DROID_PREVIEW === "fixtures") {
     return createPreviewChatService();
   }
-  return createUnavailableChatService();
+  return createHostChatService();
 }
 
 export function isChatRuntimeUnavailable(service: ChatService): boolean {

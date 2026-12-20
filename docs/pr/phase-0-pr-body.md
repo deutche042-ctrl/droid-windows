@@ -297,7 +297,7 @@ From `PORTING_DECISIONS.md:499-516`:
 | OD-10 | Fate of `droid look` and Watch-specific surfaces | `look` as offscreen render + lint if cheap, else dropped; Watch replaced by Live Workspace | Phase 6/7 (`PORTING_DECISIONS.md:512`) |
 | OD-11 | MSI installer and cloud VM provider/budget for interactive acceptance | NSIS only; cloud VM chosen on demand with an approved cost cap | Phase 1/8 (`PORTING_DECISIONS.md:513`) |
 | OD-12 | CodeQL and Dependabot adoption | Not enabled in Phase 0; enable when app code lands | Phase 2 (`PORTING_DECISIONS.md:514`) |
-| OD-13 | Importing an existing Android `conversations.json` | Not implemented until requested | Phase 7 (`PORTING_DECISIONS.md:515`) |
+| OD-13 | Importing an existing Android `conversations.json` | Explicitly out of current Windows product scope; not implemented or supported | Not scheduled (no committed phase/date; optional future reconsideration only) |
 | OD-14 | Legal review of GPL notice hygiene, Apache NOTICE coverage, and future model licenses | Carry notices, exclude flagged components, consult before adding | Before release (`PORTING_DECISIONS.md:516`) |
 
 #### 8.4 Additional unverified gaps and recorded inconsistencies

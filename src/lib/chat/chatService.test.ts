@@ -9,8 +9,13 @@ import { createPreviewChatService } from "./fixtureService";
 import type { ChatMessage, ChatService, SendMessageInput } from "./types";
 
 describe("chat runtime boundary", () => {
-  it("production default service reports runtime unavailable and never fabricates replies", async () => {
+  it("production default service uses the host Pi-backed runtime", () => {
     const service = createDefaultChatService();
+    expect(service.kind).toBe("host");
+  });
+
+  it("explicit unavailable service never fabricates replies", async () => {
+    const service = createUnavailableChatService();
     expect(service.kind).toBe("unavailable");
     expect(await service.listConversations()).toEqual([]);
     const input: SendMessageInput = { conversationId: "c1", text: "Hello", attachments: [] };
@@ -19,11 +24,6 @@ describe("chat runtime boundary", () => {
     ).rejects.toBeInstanceOf(ChatRuntimeUnavailableError);
     await expect(service.createConversation()).rejects.toThrow(RUNTIME_UNAVAILABLE_MESSAGE);
     await expect(service.cancelRun("c1")).resolves.toBeUndefined();
-  });
-
-  it("exposes an explicit unavailable service for the Phase 3 adapter boundary", () => {
-    const service = createUnavailableChatService();
-    expect(service.kind).toBe("unavailable");
   });
 
   it("preview service streams deterministic fixture chunks and supports failure", async () => {
