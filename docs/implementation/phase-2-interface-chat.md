@@ -37,7 +37,7 @@ Terminology note: this phase is the Phase 2 "Droid visual interface and core cha
 
 ### 1.4 Tests
 
-- `src/App.test.tsx` — host connecting/error/retry, real shell ready state, conversation list/loading/error/retry, conversation selection, rapid switching stale-response handling, new conversation, sidebar desktop/compact/Escape behavior, Enter vs Shift+Enter and repeated-send prevention, message/code copy, streaming stop/cancel, send error/retry, attachments add/remove/submit, starter prompts and preview labelling.
+- `src/App.test.tsx` — host connecting/error/retry, real shell ready state, conversation list/loading/error/retry, conversation selection, rapid switching stale-response handling, new conversation, sidebar desktop/compact/Escape behavior, Enter vs Shift+Enter and repeated-send prevention, message/code copy, streaming stop/cancel, send error/retry, attachments add/remove/submit, composer draft/attachment preservation on conversation creation failure, active-run cancellation across conversation switching, starter prompts and preview labelling.
 - `src/components/Markdown.test.tsx` — Markdown blocks/inline rendering, code-block copy, unsafe links/raw HTML safety, long messages/list nesting.
 - `src/lib/chat/markdown.test.ts` — parser and format helper coverage.
 - `src/lib/chat/chatService.test.ts` — production unavailable-service behavior, default selection, preview streaming/failure behavior.
@@ -75,7 +75,7 @@ Verification for this branch is executed on GitHub-hosted `windows-2025` runners
 - `Dependency review (pull requests)`
 - `Build Windows x64 NSIS installer` remains skipped because the bundled Pi runtime prerequisites do not exist yet.
 
-Code commit `4c4b528fe8553efd05929631c7f7b510d9265c94` passed GitHub Actions run [50618225966](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50618225966) with `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` all `success`; `Build Windows x64 NSIS installer` was `skipped` (bundled Pi runtime prerequisites absent). This implementation record is committed after that run; the pull request description records the final documentation commit's own GitHub Actions run. Local builds/tests were not run; all validation is on GitHub-hosted infrastructure.
+Commit `6ac2216ff5609014455f894fa5eb41f500122d55` (the composer draft-preservation and active-run cancellation fixes plus their regression tests) passed GitHub Actions run [50621009232](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50621009232) with `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` all `success`; `Build Windows x64 NSIS installer` was `skipped` (bundled Pi runtime prerequisites absent). This implementation record is committed after that run; the pull request description records the final documentation commit's own GitHub Actions run. Local builds/tests were not run; all validation is on GitHub-hosted infrastructure.
 
 ## 4. Known limitations and deferred work
 
