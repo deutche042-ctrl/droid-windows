@@ -309,7 +309,12 @@ jobs:
       - name: Install cargo-audit and cargo-deny
         shell: pwsh
         run: |
-          cargo install --locked cargo-audit cargo-deny
+          # Pin to versions compatible with RUST_TOOLCHAIN 1.92.0:
+          # cargo-audit 0.23.0 requires Rust 1.88 and cargo-deny 0.21.0
+          # requires Rust 1.89 (cargo-deny 0.22 requires Rust 1.95).
+          cargo install --locked cargo-audit --version 0.23.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo install --locked cargo-deny --version 0.21.0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Audit Rust dependencies (cargo audit)
