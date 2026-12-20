@@ -1,0 +1,116 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  ChatMessage,
+  ChatService,
+  ChatStreamHandlers,
+  Conversation,
+  ConversationSummary,
+  SendMessageInput,
+} from "./types";
+
+interface SendMessageResponse {
+  runId: string;
+  conversationId: string;
+  userMessageId: string;
+  assistantMessageId: string;
+}
+
+interface HostChatEvent {
+  type?: string;
+  runId?: string;
+  conversationId?: string;
+  message?: ChatMessage;
+  error?: string;
+  cancelled?: boolean;
+  name?: string;
+  description?: string;
+}
+
+/**
+ * Production ChatService backed by the Rust Pi runtime manager.
+ *
+ * The host owns the bundled Node + Pi adapter process, session mapping,
+ * conversation persistence, provider configuration and DPAPI key storage.
+ * Streamed assistant events arrive over the Tauri `chat-event` channel.
+ */
+export function createHostChatService(): ChatService {
+  return {
+    kind: "host",
+    async listConversations(): Promise<ConversationSummary[]> {
+      return invoke<ConversationSummary[]>("chat_list_conversations");
+    },
+    async getConversation(id: string): Promise<Conversation> {
+      return invoke<Conversation>("chat_get_conversation", { id });
+    },
+    async createConversation(): Promise<Conversation> {
+      return invoke<Conversation>("chat_create_conversation");
+    },
+    async sendMessage(input: SendMessageInput, handlers: ChatStreamHandlers): Promise<void> {
+      return new Promise<void>((resolve, reject) => {
+        let runId: string | null = null;
+        let settled = false;
+        let unlisten: UnlistenFn | null = null;
+
+        const cleanup = (): void => {
+          if (unlisten !== null) {
+            unlisten();
+            unlisten = null;
+          }
+        };
+
+        listen<HostChatEvent>("chat-event", (event) => {
+          const payload = event.payload;
+          if (payload.conversationId !== input.conversationId) {
+            return;
+          }
+          if (runId !== null && payload.runId !== undefined && payload.runId !== runId) {
+            return;
+          }
+          if (payload.type === "message" && payload.message !== undefined) {
+            handlers.onMessage(payload.message);
+          } else if (payload.type === "error" && payload.error !== undefined) {
+            handlers.onError(payload.error);
+          } else if (payload.type === "done") {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            cleanup();
+            handlers.onDone();
+            resolve();
+          }
+        })
+          .then((stop) => {
+            unlisten = stop;
+            if (settled) {
+              cleanup();
+            }
+          })
+          .catch((error: unknown) => {
+            if (!settled) {
+              settled = true;
+              reject(error);
+            }
+          });
+
+        invoke<SendMessageResponse>("chat_send_message", { input })
+          .then((response) => {
+            runId = response.runId;
+            handlers.onAccepted?.();
+          })
+          .catch((error: unknown) => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(error);
+            }
+          });
+      });
+    },
+    async cancelRun(conversationId: string): Promise<void> {
+      await invoke<void>("chat_cancel_run", { conversationId });
+    },
+  };
+}

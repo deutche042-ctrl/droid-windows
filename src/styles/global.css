@@ -1490,3 +1490,175 @@ a:focus-visible {
     outline-offset: 2px;
   }
 }
+
+/* Provider configuration modal */
+.sidebar__provider {
+  width: 100%;
+  justify-content: flex-start;
+  margin-bottom: 6px;
+}
+
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.provider-modal {
+  width: min(100%, 620px);
+  max-height: min(90vh, 760px);
+  overflow-y: auto;
+  padding: 20px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-16);
+  background: var(--sheet);
+  color: var(--text);
+  box-shadow: var(--droid-elevation-shadow);
+}
+
+.provider-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.provider-modal__title {
+  margin: 0;
+  font: 600 var(--droid-type-title-large) var(--droid-font-ui);
+}
+
+.provider-modal__subtitle {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.provider-modal__state {
+  margin: 12px 0;
+  color: var(--muted);
+}
+
+.provider-form {
+  display: grid;
+  gap: 12px;
+}
+
+.provider-form__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.provider-form__grid--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.provider-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted);
+  font: 500 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.provider-field input,
+.provider-field select {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-8);
+  background: var(--bg);
+  color: var(--text);
+  font: 400 var(--droid-type-body-medium) var(--droid-font-ui);
+}
+
+.provider-field--checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: end;
+  min-height: 40px;
+  color: var(--text);
+}
+
+.provider-field--checkbox input {
+  min-height: 18px;
+  width: 18px;
+  height: 18px;
+}
+
+.provider-field__hint {
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.provider-modal__error,
+.provider-modal__notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--droid-radius-8);
+  font: 400 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.provider-modal__error {
+  border: 1px solid var(--danger);
+  color: var(--danger);
+}
+
+.provider-modal__notice {
+  border: 1px solid var(--call);
+  color: var(--text);
+}
+
+.provider-form__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.provider-form__actions .button-primary {
+  margin-top: 0;
+}
+
+.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-pill);
+  background: transparent;
+  color: var(--text);
+  font: 600 var(--droid-type-label-large) var(--droid-font-ui);
+  cursor: pointer;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+.secondary-button:disabled,
+.provider-form__actions .button-primary:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (max-width: 640px) {
+  .provider-form__grid,
+  .provider-form__grid--three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
