@@ -550,6 +550,10 @@ function main() {
       } else if (command && command.type === "prompt" && !promptSent) {
         promptSent = true;
         const message = typeof command.message === "string" ? command.message : "";
+        if (process.env.DROID_PI_TEST_STDIN_FAIL === "1") {
+          child.stdin.emit("error", new Error("simulated EPIPE"));
+          return;
+        }
         try {
           child.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message })}\n`);
         } catch (err) {

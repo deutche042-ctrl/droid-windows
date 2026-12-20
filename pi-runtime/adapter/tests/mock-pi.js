@@ -123,48 +123,28 @@ function handlePrompt(command) {
   out({ type: "agent_settled" });
 }
 
-if (process.env.MOCK_PI_MODE === "close-stdin") {
-  try {
-    process.stdin.pause();
-  } catch {
-    // stdin may already be closed.
-  }
-  try {
-    fs.closeSync(0);
-  } catch {
-    // fd 0 may already be closed.
-  }
-  try {
-    process.stdin.on("error", () => {});
-    process.stdin.destroy();
-  } catch {
-    // stdin may already be closed.
-  }
-  setInterval(() => {}, 1000);
-} else {
-  let buffer = "";
-  process.stdin.on("data", (chunk) => {
-    buffer += chunk.toString("utf8");
-    let newline = buffer.indexOf("\n");
-    while (newline !== -1) {
-      const line = buffer.slice(0, newline).trim();
-      buffer = buffer.slice(newline + 1);
-      newline = buffer.indexOf("\n");
-      if (!line) {
-        continue;
-      }
-      let command;
-      try {
-        command = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (command.type === "prompt") {
-        handlePrompt(command);
-      }
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString("utf8");
+  let newline = buffer.indexOf("\n");
+  while (newline !== -1) {
+    const line = buffer.slice(0, newline).trim();
+    buffer = buffer.slice(newline + 1);
+    newline = buffer.indexOf("\n");
+    if (!line) {
+      continue;
     }
-  });
-  process.stdin.on("end", () => {
-    process.exit(0);
-  });
-}
+    let command;
+    try {
+      command = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (command.type === "prompt") {
+      handlePrompt(command);
+    }
+  }
+});
+process.stdin.on("end", () => {
+  process.exit(0);
+});
