@@ -67,15 +67,15 @@ Three Tauri commands are registered in the host (`src-tauri/src/lib.rs:15-19`) a
 - Lockfiles are committed: `package-lock.json` and `src-tauri/Cargo.lock`.
 - Rust toolchain pinned to `1.92.0` with `rustfmt` and `clippy` (`src-tauri/rust-toolchain.toml:1-3`), aligned with `RUST_TOOLCHAIN` in CI (`ci.yml:46-49`).
 - `src-tauri/deny.toml` configures cargo-deny: advisories (`yanked = "warn"`, no ignores), an explicit permissive license allow-list with a `GPL-3.0-only` exception for `droid-windows`, bans with `multiple-versions = "deny"` and a documented skip list, and crates.io-only sources (`src-tauri/deny.toml:1-51`).
-- CI's security job runs `npm audit --audit-level=high`, a Pi runtime audit only when `pi-runtime/package-lock.json` exists, `cargo audit`, and `cargo deny check` (`ci.yml:264-335`).
+- CI's security job pins `cargo-audit` 0.23.0 and `cargo-deny` 0.21.0 to match the Rust 1.92.0 toolchain (`ci.yml:309-318`) and runs `npm audit --audit-level=high`, a Pi runtime audit only when `pi-runtime/package-lock.json` exists, `cargo audit`, and `cargo deny check` (`ci.yml:264-335`).
 
 ### 1.8 CI activation
 
-`.github/workflows/ci.yml` was not changed in Phase 1. Because `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` now exist, the `Detect Windows app sources` job reports `app=true` (`ci.yml:119-150`) and the `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` jobs run (`ci.yml:152-350`). The `Build Windows x64 NSIS installer` job additionally requires `pi-runtime/package.json`, `pi-runtime/package-lock.json`, and `scripts/stage-pi-runtime.ps1`, which do not exist yet, so it is skipped (`ci.yml:143-144,352-355`).
+`.github/workflows/ci.yml` was changed in Phase 1 to pin `cargo-audit` 0.23.0 and `cargo-deny` 0.21.0 (versions compatible with the Rust 1.92.0 toolchain; `ci.yml:309-318`). Because `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json` now exist, the `Detect Windows app sources` job reports `app=true` (`ci.yml:119-150`) and the `Frontend lint, typecheck and unit tests`, `Rust fmt, clippy and tests`, `Security and dependency checks`, and `Dependency review (pull requests)` jobs run (`ci.yml:152-350`). The `Build Windows x64 NSIS installer` job additionally requires `pi-runtime/package.json`, `pi-runtime/package-lock.json`, and `scripts/stage-pi-runtime.ps1`, which do not exist yet, so it is skipped (`ci.yml:143-144,352-355`).
 
 ## 2. File map
 
-Tracked files added in Phase 1 (repository root `C:\Users\Mahmoud\Desktop\droid-windows`; root documents, `docs/audit/`, `docs/architecture/`, `docs/pr/`, `docs/security/`, `.github/`, `.coderabbit*`, `.gitignore`, and `LICENSE` are unchanged):
+Tracked files added in Phase 1 (`.github/workflows/ci.yml`, `README.md`, and `WINDOWS_ARCHITECTURE.md` were modified in Phase 1; `docs/audit/`, `docs/architecture/`, `docs/pr/`, `docs/security/`, `.coderabbit*`, `.gitignore`, and `LICENSE` are unchanged):
 
 | Path | Purpose |
 |---|---|
@@ -115,8 +115,8 @@ Directories listed in `WINDOWS_ARCHITECTURE.md:175-187` that do not exist yet: `
 
 **Observed CI result (as reported for this workflow):**
 
-- Commit: `362ba77c898528a62fc54ebb8faa87f74ce7d932` — confirmed as `HEAD` of branch `phase-1/windows-foundation` (`git log -1 --format='%H %s'` → `362ba77c898528a62fc54ebb8faa87f74ce7d932 fix: resolve phase 1 CI failures (round 2)`).
-- GitHub Actions run: <https://github.com/deutche042-ctrl/droid-windows/actions/runs/50593881870>.
+- Commit: `77961baeb9c82de8cd9f893c548041ed1e77406f` — the verified Phase 1 handoff commit on branch `phase-1/windows-foundation` (`git log -1 --format='%H %s'` at handoff → `77961baeb9c82de8cd9f893c548041ed1e77406f docs: record phase 1 foundation verification`).
+- GitHub Actions run: <https://github.com/deutche042-ctrl/droid-windows/actions/runs/50595219028> (`headSha` `77961baeb9c82de8cd9f893c548041ed1e77406f`, conclusion `success`; verified with `gh run view 50595219028 --repo deutche042-ctrl/droid-windows --json headSha,conclusion,jobs`).
 - Verified job conclusions:
 
 | Job | Conclusion |
@@ -131,7 +131,7 @@ Directories listed in `WINDOWS_ARCHITECTURE.md:175-187` that do not exist yet: `
 
 All required jobs succeeded on that commit. The NSIS installer job is expected to be skipped until the bundled Pi runtime prerequisites exist (Phase 4). Only the job conclusions above are recorded; test counts, timings, logs, and artifact details were not inspected and are not claimed.
 
-**Evidence boundaries for this document:** these CI job conclusions were supplied for this documentation update; they were not re-run by the documentation writer. The documentation edits in this update were not themselves exercised by a new CI run at the time of writing.
+**Evidence boundaries for this document:** these CI job conclusions are for commit `77961baeb9c82de8cd9f893c548041ed1e77406f` and run `50595219028`; they were not re-run by the documentation writer. Documentation edits after that commit (including this record) were not themselves exercised by a new CI run at the time of writing.
 
 ## 4. Explicitly not verified
 
