@@ -2,13 +2,13 @@
 
 Native Windows desktop port of **Droid**, the Android personal-agent app. The Android reference is the fork `deutche042-ctrl/droid-android11` at HEAD `345d42c63c0235076f3a9ce1a7a80200e0c750f2` (`docs/audit/starting_state.md:10-16`); this repository is the public GPL-3.0 `deutche042-ctrl/droid-windows` (`docs/audit/github_bootstrap.md:8-14`; `docs/audit/licensing.md:12,96-104`). **Modification and license notice:** Droid for Windows is a modified version of Droid by AlexanderDetkov (fork `deutche042-ctrl/droid-android11`), with Windows-port modifications made beginning 2026-12-20. Copyright (C) 2026 deutche042-ctrl and Droid for Windows contributors. Released under the GNU General Public License, version 3 (GPL-3.0), with no warranty; see [LICENSE](LICENSE) and [License and modification notice](#license-and-modification-notice).
 
-## Phase 0 status
+## Project status
 
-**Phase 0 is documentation and repository setup only. No Windows implementation exists yet.**
+**Phase 0 documents remain the design baseline. The Phase 1 Windows application foundation now exists on branch `phase-1/windows-foundation`.**
 
-- There is no application code, and no build, test, lint, installer, package-manager, or toolchain command has been run (`docs/audit/windows_platform_ci.md:10,431`; `WINDOWS_ARCHITECTURE.md:3-4,599`; `docs/audit/starting_state.md:338`).
-- Every stack choice, module, file path, and behavior described in the Phase 0 documents is a **design target** validated by static audit against the Android source and official documentation, not implemented or observed.
-- `.github/workflows/ci.yml` is present. Its Phase 0 `repo_checks` and `detect_app` jobs run on every pull request and push to `main`; all application jobs are gated behind `detect_app.outputs.app == 'true'` and do not run until Phase 2 creates `package.json`, lockfiles, and `src-tauri/`; `build_windows_x64` additionally requires the bundled Pi runtime files (`detect_app.outputs.runtime == 'true'`, Phase 4) and verifies the staged `resources/pi-runtime/` files before building (`ci.yml:2-16,54-146,343-390`). No GitHub Actions run is claimed here.
+- The Phase 1 foundation is a Tauri 2 shell with a React/TypeScript frontend and Rust host (`src/`, `src-tauri/`, `package.json`, and lockfiles) providing window configuration, typed IPC commands, startup and window-lifecycle logging, redacted rotating logs, and unit tests. See [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md).
+- It does **not** include chat, the Pi Agent runtime, persistence, CUA, or feature parity. Every stack choice, module, file path, and behavior described in the Phase 0 documents beyond what `docs/implementation/phase-1-foundation.md` records remains a **design target** validated by static audit against the Android source and official documentation, not implemented or observed.
+- `.github/workflows/ci.yml` `Repository checks (Phase 0 baseline)` and `Detect Windows app sources` jobs run on every pull request and push to `main`. Because Phase 1 app sources exist, `detect_app` reports `app=true` and the gated frontend, Rust, security, and dependency-review jobs run; `build_windows_x64` still requires the bundled Pi runtime prerequisites (`detect_app.outputs.runtime == 'true'`, Phase 4) and verifies the staged `resources/pi-runtime/` files before building, so it remains skipped until then (`ci.yml:2-16,54-146,343-390`). On commit `77961baeb9c82de8cd9f893c548041ed1e77406f`, GitHub Actions run [50595219028](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50595219028) reports all required jobs succeeded and the NSIS installer job skipped; see [Verification status](#verification-status) and [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md).
 
 ## Planned product direction
 
@@ -33,6 +33,10 @@ These are validated design targets, not implemented features:
 | [LICENSING_REPORT.md](LICENSING_REPORT.md) | GPL-3.0 obligations, bundled vs downloaded components, excluded licenses, third-party notices, and legal-review flags (`LICENSING_REPORT.md:4-25`). |
 | [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | Phase-by-phase implementation plan, gates, and PR rules for Phases 0–8 (`IMPLEMENTATION_PLAN.md:1-41`). |
 
+Implementation record:
+
+- [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md) — Phase 1 foundation scope, file map, CI verification evidence (commit `77961baeb9c82de8cd9f893c548041ed1e77406f`, run `50595219028`), explicit not-verified items, and mapping to `WINDOWS_ARCHITECTURE.md`.
+
 Additional architecture contracts:
 
 - [docs/architecture/permission_model.md](docs/architecture/permission_model.md) — Full Access/Ask semantics, foreground/UAC boundaries, `Add Workspace Folder`, `Allowed Applications`, and unified policy for PowerShell/files/processes/CUA.
@@ -48,22 +52,23 @@ Repository setup files:
 - [.coderabbit.yaml](.coderabbit.yaml) — CodeRabbit V3 configuration with risk instructions, review tools, and auto-approval disabled. Project-specific review instructions are in [.coderabbit/instructions/](.coderabbit/instructions/).
 - [LICENSE](LICENSE) — GNU GPL v3 text copied verbatim from the Android reference `LICENSE` (LF-normalized GPL-body SHA-256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`; the checked-out CRLF GPL body matches the Android reference `LICENSE` SHA-256 `230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809`; `docs/audit/licensing.md:65,96`), preceded by the project copyright and GPL-3.0 §5(a)/(b) modification/date notice at `LICENSE:1-19` (GPL text starts at `LICENSE:21`).
 
-## Planned repository layout
+## Repository layout
 
-The Phase 1+ layout is defined in `WINDOWS_ARCHITECTURE.md:172-188`. **None of the application directories exist in Phase 0.**
+The Phase 1+ layout is defined in `WINDOWS_ARCHITECTURE.md:172-188`. In the Phase 1 foundation, `src/` and `src-tauri/` exist along with the frontend and Rust build/test configuration and lockfiles; `pi-runtime/`, `assets/`, `scripts/`, and `resources/` do not exist yet.
 
 ```text
-src/                          React + TypeScript UI (shell, screens, components, state, page hosts)
-src-tauri/                    Rust host: IPC, AgentHost, Pi runtime manager, storage, providers,
-                              credentials, CUA broker, native tools, notifications/scheduler/tray, logging
-pi-runtime/                   Pi Agent staging (committed package.json + package-lock.json; adapter source)
-  adapter/                    Droid Node adapter (Pi RPC translation, model config, watchdog, droid event pipe)
-assets/                       Reused/adapted page and prompt assets (droid.css, droid.js, marked.min.js,
-                              icons.woff2, system.md, default CLAUDE.md, about.md, license/notice files)
-scripts/                      Build-time staging/tooling (for example, stage-pi-runtime.ps1)
-resources/                    Generated/bundled runtime files placed into Tauri resources at build time
-.github/workflows/ci.yml      CI baseline (exists in Phase 0)
+src/                          React + TypeScript UI foundation (shell, components, typed IPC bridge, theme, tests)
+src-tauri/                    Rust host: foundation has IPC commands, logging, and lifecycle hooks; planned AgentHost,
+                              Pi runtime manager, storage, providers, credentials, CUA broker, native tools,
+                              notifications/scheduler/tray modules are not yet created
+pi-runtime/                   Pi Agent staging (planned; not created yet)
+  adapter/                    Droid Node adapter (planned; not created yet)
+assets/                       Reused/adapted page and prompt assets (planned; not created yet)
+scripts/                      Build-time staging/tooling (planned; not created yet)
+resources/                    Generated/bundled runtime files placed into Tauri resources at build time (planned; not created yet)
+.github/workflows/ci.yml      CI baseline (exists)
 docs/audit/                   Phase 0 audit notes (exists)
+docs/implementation/          Phase 1 implementation records (exists)
 .coderabbit/                  CodeRabbit V3 review instructions (exists)
 ```
 
@@ -75,21 +80,25 @@ No local development toolchain is required to work on this repository:
 
 - Work happens through GitHub: edit or upload files in the browser, or use a clone/GitHub CLI, then open a pull request. Phase 0 documentation and repository setup need no local Rust, Node, or Visual Studio installation.
 - Validation runs on GitHub-hosted runners in Actions, pinned to `windows-2025`, not on a developer machine (`ci.yml:15,56,117`; `WINDOWS_ARCHITECTURE.md:560-583`). Standard Windows runners are free for public repositories (`docs/audit/windows_platform_ci.md:196,262`).
-- Once application code exists, CI runs lint, typecheck, Vitest, Rust formatting/Clippy/tests, and dependency and license audits; the x64 NSIS installer build is gated on the bundled Pi runtime prerequisites (Phase 4) and skipped before then (`ci.yml:148-424`; `WINDOWS_ARCHITECTURE.md:573-581`).
+- Because Phase 1 application sources exist, CI runs lint, typecheck, Vitest, Rust formatting/Clippy/tests, and dependency and license audits; the x64 NSIS installer build is gated on the bundled Pi runtime prerequisites (Phase 4) and is skipped before then (`ci.yml:148-424`; `WINDOWS_ARCHITECTURE.md:573-581`).
 - Do not install a self-hosted runner on a user's PC (`docs/audit/windows_platform_ci.md:264`; `docs/audit/cua_integration.md:38`).
-- Current Phase 0 CI has no GUI job. Hosted `windows-2025` runners can run real CUA background/foreground GUI tests only when a strict per-run preflight proves Session 1+, `WinSta0`, and the active input desktop (the job fails, not skips, on Session 0); hosted CI still cannot prove UAC/secure-desktop approval, standard-user boundaries, or Windows 11 desktop/hardware behavior, which need a proven interactive session or manual Windows 11 testing (`WINDOWS_ARCHITECTURE.md:589-593`; `CUA_INTEGRATION_ASSESSMENT.md:42-44,589`; `PORTING_DECISIONS.md:413`).
+- Current Phase 1 CI has no GUI job. Hosted `windows-2025` runners can run real CUA background/foreground GUI tests only when a strict per-run preflight proves Session 1+, `WinSta0`, and the active input desktop (the job fails, not skips, on Session 0); hosted CI still cannot prove UAC/secure-desktop approval, standard-user boundaries, or Windows 11 desktop/hardware behavior, which need a proven interactive session or manual Windows 11 testing (`WINDOWS_ARCHITECTURE.md:589-593`; `CUA_INTEGRATION_ASSESSMENT.md:42-44,589`; `PORTING_DECISIONS.md:413`).
 
 ## Branch, pull request, and approval process
 
 1. **Never commit or push directly to `main`.** Create a feature branch (for example `phase-0/repository-and-audit`; `docs/audit/github_bootstrap.md:13`) and open a pull request targeting `main`.
-2. **Automated review first.** CodeRabbit reviews the pull request using [.coderabbit.yaml](.coderabbit.yaml) and [.coderabbit/instructions/](.coderabbit/instructions/); auto-approval is disabled (`reviews.behavior.auto_approvals.enabled: false`). CI must pass; app jobs remain skipped until app sources exist (and the installer job until the bundled Pi runtime prerequisites exist in Phase 4) and never imply an unrun build (`ci.yml:115-146,343-390`; `WINDOWS_ARCHITECTURE.md:575-583`).
+2. **Automated review first.** CodeRabbit reviews the pull request using [.coderabbit.yaml](.coderabbit.yaml) and [.coderabbit/instructions/](.coderabbit/instructions/); auto-approval is disabled (`reviews.behavior.auto_approvals.enabled: false`). CI must pass; app jobs run now that Phase 1 app sources exist (the installer job remains skipped until the bundled Pi runtime prerequisites exist in Phase 4), and skipped jobs never imply an unrun build (`ci.yml:115-146,343-390`; `WINDOWS_ARCHITECTURE.md:575-583`).
 3. **User approval is mandatory before merge.** Only the repository owner/user merges pull requests. Automation and agents do not merge or push to `main`. `main` branch protection is configured and GitHub-verified: PR required, strict required checks `Repository checks (Phase 0 baseline)` and `Detect Windows app sources`, force pushes and deletion blocked, admins enforced. Required approving reviews are currently 0 because GitHub forbids self-approval by the sole owner; add a second reviewer and raise the setting per [docs/security/repository_protection.md](docs/security/repository_protection.md).
 4. **Public-repository hygiene.** Never commit API keys, tokens, credentials, personal data, conversation data, private screenshots, or local configuration; use synthetic examples only. Secret scanning push protection is enabled on this repository (`docs/audit/starting_state.md:281,297`; `WINDOWS_ARCHITECTURE.md:315`).
 5. **Licensing.** Keep the project GPL-3.0, preserve existing GPL notices and fork attribution, and follow [LICENSING_REPORT.md](LICENSING_REPORT.md) before bundling any third-party component (`docs/audit/licensing.md:100-104,249-270`).
 
-## Not verified in Phase 0
+## Verification status
 
-No application build, lint, typecheck, unit test, installer generation, or Windows runtime test exists in Phase 0; Phase 0 GitHub Actions runs only the repository checks (`Repository checks (Phase 0 baseline)` and `Detect Windows app sources`) and skips app jobs, which are never counted as passes. CodeRabbit reviewed PR #1 (manual trigger; automatic review is gated by repository star count) and its findings are addressed in the PR branch; no CodeRabbit approval is claimed. Static audit claims (including upstream behavior and hosted-runner behavior) are "as written in source or official documentation retrieved 2026-12-20" and are marked where not verified in the audit notes and root documents (`docs/audit/windows_platform_ci.md:409-412,431`; `docs/audit/cua_integration.md:17,464-472`).
+**Phase 1 foundation (branch `phase-1/windows-foundation`, commit `77961baeb9c82de8cd9f893c548041ed1e77406f`):** GitHub Actions run [50595219028](https://github.com/deutche042-ctrl/droid-windows/actions/runs/50595219028) reports these jobs succeeded: `Repository checks (Phase 0 baseline)`, `Detect Windows app sources`, `Frontend lint, typecheck and unit tests`, `Dependency review (pull requests)`, `Security and dependency checks`, and `Rust fmt, clippy and tests`. `Build Windows x64 NSIS installer` was skipped, as expected, because the bundled Pi runtime prerequisites do not exist yet (Phase 4). Only job conclusions are recorded here; test counts and detailed output are not claimed. See [docs/implementation/phase-1-foundation.md](docs/implementation/phase-1-foundation.md).
+
+**Not verified for Phase 1:** local builds, lint, typecheck, and tests were intentionally not run in this workflow; no NSIS installer was built; there is no real GUI or WebDriver test; no CodeRabbit review of the Phase 1 changes is awaited or claimed in this workflow; and there is no Pi runtime, chat, persistence, or CUA implementation yet (`docs/implementation/phase-1-foundation.md`).
+
+**Phase 0:** Phase 0 GitHub Actions ran only `Repository checks (Phase 0 baseline)` and `Detect Windows app sources`, because no app sources existed then; app jobs skipped in that period are never counted as passes. CodeRabbit reviewed PR #1 (manual trigger; automatic review is gated by repository star count) and its findings are addressed in the PR branch; no CodeRabbit approval is claimed. Static audit claims (including upstream behavior and hosted-runner behavior) are "as written in source or official documentation retrieved 2026-12-20" and are marked where not verified in the audit notes and root documents (`docs/audit/windows_platform_ci.md:409-412,431`; `docs/audit/cua_integration.md:17,464-472`).
 
 ## Eight planning questions (summary)
 
