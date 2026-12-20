@@ -1430,4 +1430,129 @@ mod tests {
         assert!(status.message.contains("read-only"));
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn early_failure_finalization_persists_error_instead_of_streaming() {
+        let root = temp_root("early-finalize");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let conversation = runtime.create_conversation().expect("create");
+        let (user_message, assistant_message) = {
+            let mut inner = runtime.lock();
+            let timestamp = store::now_iso();
+            let user = ChatMessage {
+                id: "user-1".to_string(),
+                conversation_id: conversation.id.clone(),
+                role: "user".to_string(),
+                text: "hello".to_string(),
+                created_at: timestamp.clone(),
+                status: "complete".to_string(),
+                attachments: None,
+                error: None,
+            };
+            let assistant = ChatMessage {
+                id: "assistant-1".to_string(),
+                conversation_id: conversation.id.clone(),
+                role: "assistant".to_string(),
+                text: String::new(),
+                created_at: timestamp,
+                status: "streaming".to_string(),
+                attachments: None,
+                error: None,
+            };
+            inner
+                .store
+                .append_messages(&conversation.id, &[user.clone(), assistant.clone()])
+                .expect("append");
+            (user, assistant)
+        };
+        assert_eq!(user_message.status, "complete");
+        runtime.finalize_early_error(
+            "run-early",
+            &conversation.id,
+            &assistant_message.id,
+            "Could not start the Pi runtime adapter.",
+        );
+        let loaded = runtime.get_conversation(&conversation.id).expect("get");
+        let assistant = loaded
+            .messages
+            .iter()
+            .find(|message| message.id == assistant_message.id)
+            .expect("assistant");
+        assert_eq!(assistant.status, "error");
+        assert_eq!(
+            assistant.error.as_deref(),
+            Some("Could not start the Pi runtime adapter.")
+        );
+        let path = runtime.lock().paths.conversations_file.clone();
+        let reloaded = Store::load(path);
+        let persisted = reloaded
+            .get(&conversation.id)
+            .expect("reloaded")
+            .messages
+            .into_iter()
+            .find(|message| message.id == assistant_message.id)
+            .expect("persisted assistant");
+        assert_eq!(persisted.status, "error");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn shutdown_waits_for_run_finalization_and_removes_run_dir() {
+        let root = temp_root("shutdown-wait");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let run_dir = runtime.lock().paths.runs_dir.join("run-shutdown");
+        fs::create_dir_all(&run_dir).expect("run dir");
+        let tree = ProcessTree::create().expect("job");
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 30 127.0.0.1"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn");
+        tree.assign(&child).expect("assign");
+        let stdin = child.stdin.take().expect("stdin");
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let control = Arc::new((Mutex::new(false), Condvar::new()));
+        runtime.lock().active = Some(ActiveRun {
+            run_id: "run-shutdown".to_string(),
+            conversation_id: "conv-shutdown".to_string(),
+            child,
+            stdin,
+            tree,
+            cancelled,
+            control: control.clone(),
+            run_dir: run_dir.clone(),
+        });
+        let cleanup_dir = run_dir.clone();
+        let cleanup_control = control.clone();
+        let cleaner = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            let _ = fs::remove_dir_all(&cleanup_dir);
+            let (lock, cvar) = &*cleanup_control;
+            let mut done = lock.lock().expect("done lock");
+            *done = true;
+            cvar.notify_all();
+        });
+        let started = Instant::now();
+        runtime.shutdown_all();
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        cleaner.join().expect("join");
+        assert!(runtime.lock().active.is_none());
+        assert!(!run_dir.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn diagnostic_tail_is_capped_at_300_characters() {
+        let capped = cap_chars(&"z".repeat(500), STDERR_LAST_MAX_CHARS);
+        assert_eq!(capped.chars().count(), 300);
+        assert_eq!(capped, "z".repeat(300));
+        assert_eq!(
+            cap_chars("short diagnostic", STDERR_LAST_MAX_CHARS),
+            "short diagnostic"
+        );
+    }
 }

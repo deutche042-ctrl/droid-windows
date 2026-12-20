@@ -743,6 +743,20 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_pointer_is_reported_and_preserved() {
+        let root = temp_root("corrupt-pointer");
+        let store = store_at(&root);
+        fs::create_dir_all(root.join("providers")).expect("providers dir");
+        let pointer = root.join("providers").join("provider.current");
+        fs::write(&pointer, b"not-a-number").expect("pointer");
+        assert!(store.load_record().is_err());
+        let rejected = store.commit(sample_config("https://origin-a.example.com/v1"), None);
+        assert!(rejected.is_err());
+        assert_eq!(fs::read(&pointer).expect("preserved"), b"not-a-number");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn credential_write_failure_preserves_previous_active_generation() {
         let root = temp_root("cred-failure");
         let store = store_at(&root);

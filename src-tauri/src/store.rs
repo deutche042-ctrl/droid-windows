@@ -634,6 +634,20 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_session_mapping_with_failed_backup_stays_read_only() {
+        let root = temp_dir("corrupt-sessions");
+        let path = root.join("sessions.json");
+        fs::create_dir_all(&root).expect("dir");
+        fs::write(&path, b"not-json").expect("write");
+        fs::create_dir_all(path.with_extension("bad")).expect("bad dir");
+        let mut sessions = SessionStore::load(path.clone());
+        assert!(sessions.load_error().is_some());
+        assert!(sessions.get_or_create("conv-123").is_err());
+        assert_eq!(fs::read(&path).expect("preserved"), b"not-json");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn session_ids_are_stable_valid_and_persisted_only_after_write() {
         let derived = derive_session_id("conv-123");
         assert!(valid_session_id(&derived));
