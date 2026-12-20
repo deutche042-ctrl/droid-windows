@@ -87,11 +87,7 @@ mod windows_job {
         ) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
-        fn IsProcessInJob(
-            process: *mut c_void,
-            job: *mut c_void,
-            result: *mut i32,
-        ) -> i32;
+        fn IsProcessInJob(process: *mut c_void, job: *mut c_void, result: *mut i32) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
@@ -195,7 +191,8 @@ mod process_queries {
     pub fn wait_for_exit(pid: u32, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            let handle =
+                unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
             if handle.is_null() {
                 return true;
             }

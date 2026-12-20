@@ -1743,10 +1743,7 @@ mod tests {
             false
         }
 
-        fn send_slow_turn(
-            runtime: &PiRuntime,
-            conversation_id: &str,
-        ) -> SendMessageResponse {
+        fn send_slow_turn(runtime: &PiRuntime, conversation_id: &str) -> SendMessageResponse {
             runtime
                 .send_message(SendMessageInput {
                     conversation_id: conversation_id.to_string(),
@@ -1818,7 +1815,10 @@ mod tests {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
-            assert!(saw_ready, "adapter must emit ready before receiving a prompt");
+            assert!(
+                saw_ready,
+                "adapter must emit ready before receiving a prompt"
+            );
             assert!(
                 !agent_dir.join("pi.pid").exists(),
                 "Pi must not spawn before the host start/prompt handshake"
@@ -1850,8 +1850,7 @@ mod tests {
                 match receiver.recv_timeout(Duration::from_millis(100)) {
                     Ok(line) => {
                         if let Ok(event) = serde_json::from_str::<Value>(&line) {
-                            if event.get("type").and_then(Value::as_str) == Some("assistant_text")
-                            {
+                            if event.get("type").and_then(Value::as_str) == Some("assistant_text") {
                                 saw_partial = true;
                                 break;
                             }
@@ -1933,14 +1932,12 @@ mod tests {
             let response = send_slow_turn(&runtime, &conversation.id);
             let run_dir = {
                 let inner = runtime.lock();
-                inner
-                    .active
-                    .as_ref()
-                    .expect("active run")
-                    .run_dir
-                    .clone()
+                inner.active.as_ref().expect("active run").run_dir.clone()
             };
-            assert!(wait_for_file(&run_dir.join("pi.pid"), Duration::from_secs(20)));
+            assert!(wait_for_file(
+                &run_dir.join("pi.pid"),
+                Duration::from_secs(20)
+            ));
             assert!(wait_for_file(
                 &run_dir.join("pi-child.pid"),
                 Duration::from_secs(20)
@@ -1967,7 +1964,10 @@ mod tests {
             runtime.cancel_run(&conversation.id).expect("cancel run");
             assert!(wait_for_process_exit(adapter_pid, Duration::from_secs(10)));
             assert!(wait_for_process_exit(pi_pid, Duration::from_secs(10)));
-            assert!(wait_for_process_exit(descendant_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(
+                descendant_pid,
+                Duration::from_secs(10)
+            ));
             assert!(runtime.lock().active.is_none());
             assert!(!run_dir.exists());
             let message = runtime
@@ -1994,14 +1994,12 @@ mod tests {
             let response = send_slow_turn(&runtime, &conversation.id);
             let run_dir = {
                 let inner = runtime.lock();
-                inner
-                    .active
-                    .as_ref()
-                    .expect("active run")
-                    .run_dir
-                    .clone()
+                inner.active.as_ref().expect("active run").run_dir.clone()
             };
-            assert!(wait_for_file(&run_dir.join("pi.pid"), Duration::from_secs(20)));
+            assert!(wait_for_file(
+                &run_dir.join("pi.pid"),
+                Duration::from_secs(20)
+            ));
             assert!(wait_for_file(
                 &run_dir.join("pi-child.pid"),
                 Duration::from_secs(20)
@@ -2028,7 +2026,10 @@ mod tests {
             runtime.shutdown_all();
             assert!(wait_for_process_exit(adapter_pid, Duration::from_secs(10)));
             assert!(wait_for_process_exit(pi_pid, Duration::from_secs(10)));
-            assert!(wait_for_process_exit(descendant_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(
+                descendant_pid,
+                Duration::from_secs(10)
+            ));
             assert!(runtime.lock().active.is_none());
             assert!(!run_dir.exists());
             let message = runtime
@@ -2068,7 +2069,9 @@ mod tests {
             assert_eq!(message.status, "complete");
             assert!(message.text.contains("Hello from Pi."));
             assert!(runtime.lock().active.is_none());
-            let stored = runtime.get_conversation(&conversation.id).expect("conversation");
+            let stored = runtime
+                .get_conversation(&conversation.id)
+                .expect("conversation");
             assert_eq!(stored.title, "Hello tool");
             let assistant = stored
                 .messages
