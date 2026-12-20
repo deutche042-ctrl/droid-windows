@@ -189,7 +189,7 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
       handlers.onMessage({ ...assistant });
       handlers.onDone();
     },
-    async cancelRun(_conversationId: string): Promise<void> {
+    async cancelRun(): Promise<void> {
       // The preview emits chunks fast enough that cancellation simply ends the
       // UI run state; no background work persists after the turn.
     },

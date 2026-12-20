@@ -1,10 +1,8 @@
 import { createPreviewChatService } from "./fixtureService";
 import type {
   ChatService,
-  ChatStreamHandlers,
   Conversation,
   ConversationSummary,
-  SendMessageInput,
 } from "./types";
 
 export class ChatRuntimeUnavailableError extends Error {
@@ -35,10 +33,10 @@ export function createUnavailableChatService(): ChatService {
     async createConversation(): Promise<Conversation> {
       throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
     },
-    async sendMessage(_input: SendMessageInput, _handlers: ChatStreamHandlers): Promise<void> {
+    async sendMessage(): Promise<void> {
       throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
     },
-    async cancelRun(_conversationId: string): Promise<void> {
+    async cancelRun(): Promise<void> {
       // Nothing is running without a runtime.
     },
   };
