@@ -49,10 +49,12 @@ describe("Markdown renderer", () => {
 
   it("renders fenced code blocks and copies their contents", async () => {
     const writeText = mockClipboard();
-    render(<Markdown text={["Before", "", "```ts", "const value = 1;", "console.log(value);", "```", "", "After"].join("\n")} />);
+    const { container } = render(
+      <Markdown text={["Before", "", "```ts", "const value = 1;", "console.log(value);", "```", "", "After"].join("\n")} />,
+    );
 
     expect(screen.getByText("ts")).toBeInTheDocument();
-    expect(screen.getByText("const value = 1;", { selector: "code" })).toBeInTheDocument();
+    expect(container.querySelector("pre code")?.textContent).toBe("const value = 1;\nconsole.log(value);");
 
     fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("const value = 1;\nconsole.log(value);"));

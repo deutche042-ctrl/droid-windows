@@ -199,13 +199,7 @@ export function ChatView({
           </button>
         </div>
       )}
-      <Composer
-        onSend={onSend}
-        onCancel={onCancel}
-        running={running}
-        sending={sending}
-        placeholder={selectedConversationId === null ? "Start a new conversation…" : "Message Droid"}
-      />
+      <Composer onSend={onSend} onCancel={onCancel} running={running} sending={sending} />
     </section>
   );
 }

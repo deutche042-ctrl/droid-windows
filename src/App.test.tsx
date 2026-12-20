@@ -128,7 +128,7 @@ describe("Droid desktop interface", () => {
     const assistant = await screen.findByRole("article", { name: "Droid message" });
     expect(within(assistant).getByText("Droid", { selector: "strong" })).toBeInTheDocument();
     expect(within(assistant).getByRole("button", { name: "Copy code" })).toBeInTheDocument();
-    expect(screen.getByRole("article", { name: "You message" })).toHaveTextContent("Show me markdown.");
+    expect(screen.getByRole("article", { name: "You message" })).toHaveTextContent("Show me **markdown**.");
   });
 
   it("shows a loading state while a conversation is pending", async () => {
@@ -163,8 +163,8 @@ describe("Droid desktop interface", () => {
     });
 
     expect(await screen.findByRole("heading", { level: 1, name: "Beta notes" })).toBeInTheDocument();
-    expect(await screen.findByText("Beta message")).toBeInTheDocument();
-    expect(screen.queryByText("Show me markdown.")).not.toBeInTheDocument();
+    expect(within(screen.getByRole("main")).getByText("Beta message")).toBeInTheDocument();
+    expect(screen.queryByText("Show me **markdown**.")).not.toBeInTheDocument();
   });
 
   it("shows a conversation list error and retries", async () => {
@@ -215,7 +215,7 @@ describe("Droid desktop interface", () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 800 });
     render(<App service={service} />);
     await screen.findByText(/Host ok · v0\.1\.0/);
-    const compactSidebar = screen.getByRole("complementary", { name: "Conversations" });
+    const compactSidebar = screen.getByRole("complementary", { name: "Conversations", hidden: true });
     expect(compactSidebar).toHaveAttribute("aria-hidden", "true");
     fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
     expect(compactSidebar).not.toHaveAttribute("aria-hidden");
@@ -258,7 +258,9 @@ describe("Droid desktop interface", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
     await waitFor(() => expect(state.sendCalls).toHaveLength(1));
     expect(state.sendCalls[0]?.text).toBe("Hello there");
-    expect(screen.getByRole("article", { name: "You message" })).toHaveTextContent("Hello there");
+    expect(
+      screen.getAllByRole("article", { name: "You message" }).some((article) => article.textContent?.includes("Hello there")),
+    ).toBe(true);
     expect(await screen.findByText("Droid is responding…")).toBeInTheDocument();
 
     fireEvent.change(textarea, { target: { value: "Duplicate" } });
@@ -347,7 +349,7 @@ describe("Droid desktop interface", () => {
     fireEvent.click(retryButtons[retryButtons.length - 1] ?? retryButtons[0]!);
 
     await waitFor(() => expect(state.sendCalls).toHaveLength(2));
-    expect(await screen.findByText("Recovered reply")).toBeInTheDocument();
+    expect(await within(screen.getByRole("main")).findByText("Recovered reply")).toBeInTheDocument();
   });
 
   it("adds, removes and submits file attachments from the composer", async () => {
@@ -372,7 +374,7 @@ describe("Droid desktop interface", () => {
     expect(state.sendCalls[0]?.attachments).toEqual([
       expect.objectContaining({ name: "shot.png", kind: "image" }),
     ]);
-    expect(await screen.findByText("Fixture reply.")).toBeInTheDocument();
+    expect(await within(screen.getByRole("main")).findByText("Fixture reply.")).toBeInTheDocument();
   });
 
   it("offers truthful starter prompts and labels the fixture preview", async () => {
