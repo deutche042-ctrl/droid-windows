@@ -10,33 +10,33 @@ use crate::provider::{ProviderConfig, ProviderModel, ProviderView};
 use crate::store::{Conversation, ConversationSummary, SendMessageInput, SendMessageResponse};
 
 #[tauri::command]
-pub fn runtime_status(runtime: State<PiRuntime>) -> RuntimeStatus {
+pub fn runtime_status(runtime: State<'_, PiRuntime>) -> RuntimeStatus {
     runtime.status()
 }
 
 #[tauri::command]
 pub fn chat_list_conversations(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
 ) -> Result<Vec<ConversationSummary>, String> {
     runtime.list_conversations()
 }
 
 #[tauri::command]
 pub fn chat_get_conversation(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
     id: String,
 ) -> Result<Conversation, String> {
     runtime.get_conversation(&id)
 }
 
 #[tauri::command]
-pub fn chat_create_conversation(runtime: State<PiRuntime>) -> Result<Conversation, String> {
+pub fn chat_create_conversation(runtime: State<'_, PiRuntime>) -> Result<Conversation, String> {
     runtime.create_conversation()
 }
 
 #[tauri::command]
 pub fn chat_send_message(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
     input: SendMessageInput,
 ) -> Result<SendMessageResponse, String> {
     runtime.send_message(input)
@@ -44,7 +44,7 @@ pub fn chat_send_message(
 
 #[tauri::command]
 pub async fn chat_cancel_run(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
     conversation_id: String,
 ) -> Result<(), String> {
     let runtime = runtime.inner().clone();
@@ -54,13 +54,13 @@ pub async fn chat_cancel_run(
 }
 
 #[tauri::command]
-pub fn provider_get(runtime: State<PiRuntime>) -> ProviderView {
+pub fn provider_get(runtime: State<'_, PiRuntime>) -> ProviderView {
     runtime.provider_view()
 }
 
 #[tauri::command]
 pub fn provider_save(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
     config: ProviderConfig,
     api_key: Option<String>,
 ) -> Result<ProviderView, String> {
@@ -69,7 +69,7 @@ pub fn provider_save(
 
 #[tauri::command]
 pub async fn provider_fetch_models(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
     base_url: String,
     api_key: Option<String>,
 ) -> Result<Vec<ProviderModel>, String> {
@@ -81,7 +81,7 @@ pub async fn provider_fetch_models(
 
 #[tauri::command]
 pub async fn provider_test(
-    runtime: State<PiRuntime>,
+    runtime: State<'_, PiRuntime>,
     config: ProviderConfig,
     api_key: Option<String>,
 ) -> Result<String, String> {
