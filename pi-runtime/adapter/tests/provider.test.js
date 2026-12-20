@@ -65,6 +65,32 @@ test("provider helper rejects HTTP with a key and requires HTTPS", async () => {
   assert.ok(!result.stdout.includes("sk-secret-test-key"));
 });
 
+test("provider helper reports network and malformed response failures", async () => {
+  const server = http.createServer((request, response) => {
+    if (request.url === "/bad-json/models") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("this is not json");
+      return;
+    }
+    response.writeHead(404, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message: "not found" } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  try {
+    const malformed = await runProvider("models", { baseUrl: `http://127.0.0.1:${address.port}/bad-json` });
+    assert.equal(malformed.parsed.ok, false);
+
+    const missing = await runProvider("models", { baseUrl: `http://127.0.0.1:${address.port}/v1` });
+    assert.equal(missing.parsed.ok, false);
+  } finally {
+    server.close();
+  }
+
+  const offline = await runProvider("models", { baseUrl: "http://127.0.0.1:1/v1" });
+  assert.equal(offline.parsed.ok, false);
+});
+
 test("provider helper tests a selected model and rejects a missing model", async () => {
   const server = http.createServer((request, response) => {
     response.writeHead(200, { "content-type": "application/json" });

@@ -64,6 +64,20 @@ test("adapter translates provider errors and does not claim success", async () =
   assert.equal(final.ok, false);
 });
 
+test("adapter reports Pi process crashes as errors and ignores malformed lines", async () => {
+  const crashed = await runAdapter([], "please crash").done;
+  assert.ok(crashed.events.some((event) => event.type === "error"));
+  const crashFinal = crashed.events[crashed.events.length - 1];
+  assert.equal(crashFinal.type, "done");
+  assert.equal(crashFinal.ok, false);
+
+  const malformed = await runAdapter([], "malformed stream").done;
+  const malformedFinal = malformed.events[malformed.events.length - 1];
+  assert.equal(malformedFinal.type, "done");
+  assert.equal(malformedFinal.ok, true);
+  assert.ok(malformed.events.some((event) => event.type === "assistant_text" && event.text.includes("Hello from Pi.")));
+});
+
 test("adapter cancels an in-flight Pi turn and reports cancelled", async () => {
   let cancelSent = false;
   const { done } = runAdapter([], "slow response", {

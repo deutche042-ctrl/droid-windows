@@ -49,6 +49,14 @@ process.stdin.on("data", (chunk) => {
       out({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Partial" } });
       continue;
     }
+    if (message.includes("crash")) {
+      out({ type: "message_start", message: { role: "assistant", content: [] } });
+      out({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Before crash" } });
+      process.exit(3);
+    }
+    if (message.includes("malformed")) {
+      process.stdout.write("this is not json\n");
+    }
     out({ type: "message_start", message: { role: "assistant", content: [] } });
     out({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Hello " } });
     out({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "from Pi." } });

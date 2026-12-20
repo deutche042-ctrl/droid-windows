@@ -188,7 +188,9 @@ resources/                    Generated/bundled runtime files placed into Tauri 
 
 Exact folders are a proposal; the boundaries and contracts below are the architectural commitment. `pi-runtime/node/` and `resources/` contents are build outputs and must not be committed (the repo is public; no downloaded binaries in git).
 
-**Phase 2 implementation note:** `src/` now contains the Droid desktop shell and core chat components (`src/components/`, `src/hooks/`, `src/lib/chat/`). `src/lib/chat/types.ts` defines the typed `ChatService` boundary; `src/lib/chat/chatService.ts` currently supplies an explicit unavailable production service (no fabricated replies) and an opt-in development fixture preview. The Phase 3 Pi runtime adapter implements the same `ChatService` contract instead of replacing the UI. No shell/filesystem Tauri plugins or additional Tauri capabilities were added in Phase 2 (`docs/implementation/phase-2-interface-chat.md`).
+**Phase 2 implementation note:** `src/` contains the Droid desktop shell and core chat components (`src/components/`, `src/hooks/`, `src/lib/chat/`). `src/lib/chat/types.ts` defines the typed `ChatService` boundary; `src/lib/chat/fixtureService.ts` is an opt-in development-only preview. No shell/filesystem Tauri plugins or additional Tauri capabilities were added in Phase 2 (`docs/implementation/phase-2-interface-chat.md`).
+
+**Phase 3 implementation note:** the production `ChatService` is now `src/lib/chat/hostService.ts`, backed by the Rust `PiRuntime` manager (`src-tauri/src/pi_runtime.rs`) and the bundled Node/Pi adapter (`pi-runtime/adapter/`). Provider metadata/DPAPI secrets, conversation/session persistence and provider configuration UI are implemented; `scripts/stage-pi-runtime.ps1` stages the pinned runtime into Tauri resources during the Windows installer build (`docs/implementation/phase-3-pi-runtime.md`). Shell tools (`bash`/`powershell`) remain disabled; CUA, permission broker, memory/page/voice parity remain later phases.
 
 ### 5.2 Component responsibilities and allowed dependencies
 
