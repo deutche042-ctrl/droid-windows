@@ -419,9 +419,10 @@ surface; the Windows port needs a decision on whether to reproduce it or substit
   (`Store.kt:69-84, 111-131, 194-198`). JSON shape: per message `k/t/ts`, optional `d`, `f`
   array (`n/p/m`, flags `s` screen, `c` camera) (`Store.kt:133-154`). Unknown future kinds are
   skipped on load (`Store.kt:182`). A conversation still marked `running` on load becomes
-  `STATUS "Interrupted"` and `running = false` (`Store.kt:162-165`). Unknown/missing engine
-  defaults to CLAUDE (`Store.kt:187-188`). A corrupt file is copied aside `.bad` (`Store.kt:156-161,
-  200-203`).
+  `STATUS "Interrupted"` and `running = false` (`Store.kt:162-165`). Missing or blank `engine`
+  loads as `Engine.CLAUDE`; an unknown nonblank id is resolved through `Engine.of`, which
+  returns `Engine.PI` as its fallback (`Store.kt:187-188`; `Engine.kt:45-46`; verified in
+  the reference source). A corrupt file is copied aside `.bad` (`Store.kt:156-161, 200-203`).
 - `makeTitle(prompt)`: first line normalized, up to 60 chars, trailing punctuation stripped,
   capitalized, "…" if longer; empty → `settings_new_chat_title` (`Store.kt:205-212`).
 

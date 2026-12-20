@@ -46,7 +46,7 @@ Repository setup files:
 
 - [.gitignore](.gitignore) — build outputs, `node_modules`, Rust `target`, local configuration, `.ccode/`, secrets and OS files. Lockfiles (`package-lock.json`, `src-tauri/Cargo.lock`) and `docs/`, `.github/`, root documents, and `.coderabbit*` stay tracked.
 - [.coderabbit.yaml](.coderabbit.yaml) — CodeRabbit V3 configuration with risk instructions, review tools, and auto-approval disabled. Project-specific review instructions are in [.coderabbit/instructions/](.coderabbit/instructions/).
-- [LICENSE](LICENSE) — GNU GPL v3 text copied verbatim from the Android reference `LICENSE` (stored LF GPL-body SHA-256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`; normalizing LF→CRLF matches the Android reference `LICENSE` SHA-256 `230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809`; `docs/audit/licensing.md:65,96`), preceded by the project copyright and GPL-3.0 §5(a)/(b) modification/date notice at `LICENSE:1-19` (GPL text starts at `LICENSE:21`).
+- [LICENSE](LICENSE) — GNU GPL v3 text copied verbatim from the Android reference `LICENSE` (LF-normalized GPL-body SHA-256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986`; the checked-out CRLF GPL body matches the Android reference `LICENSE` SHA-256 `230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809`; `docs/audit/licensing.md:65,96`), preceded by the project copyright and GPL-3.0 §5(a)/(b) modification/date notice at `LICENSE:1-19` (GPL text starts at `LICENSE:21`).
 
 ## Planned repository layout
 

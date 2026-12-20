@@ -819,7 +819,7 @@ Header comment lists the API and the tap rule (`droid.js:1-12`). Implementation:
 | `evaluateJavascript` (`PageView.kt:215, 306, 386, 268`; `LookPage.kt:107`) | Android async JS eval | `CoreWebView2.ExecuteScriptAsync` |
 | `WebView.onPermissionRequest` (`PageView.kt:398-405`) | camera/mic grants inside WebView | `CoreWebView2.PermissionRequested` (Camera/Microphone), check `Uri` host, liveness + tap grace |
 | `WebViewClient.onRenderProcessGone` (`PageView.kt:389-395`) | renderer crash API | `CoreWebView2.ProcessFailed` (recreate WebView on crash) |
-| `dispatchTouchEvent`/`InputConnectionWrapper` tap detection (`PageView.kt:280-299`) | MotionEvent / editor commits | WebView2 `AcceleratorKeyPressed`?/JS pointer/keydown/input events or `WebMessageReceived` pings from an injected listener to update `lastInputAt`; `Drop`/pointer events on parent WinUI/WPF control |
+| `dispatchTouchEvent`/`InputConnectionWrapper` tap detection (`PageView.kt:280-299`) | MotionEvent / editor commits | Update `lastInputAt` only from owner input evidence the untrusted page cannot forge: pointer/keyboard events observed by the host WinUI/WPF parent control or host-level WebView2 accelerator/input hooks — **never** page-generated JavaScript events or `WebMessageReceived` pings (agent-authored page code could emit those without an owner tap). Preserve the 15 s tap-grace, exact-origin, and liveness checks for page actions |
 | `PixelCopy.request` still capture (`PageView.kt:619-650`) | copies window pixels | `CoreWebView2.CapturePreviewAsync` (bitmap) saved as JPEG; or render via `PrintToPdf`/WIC |
 | Product font `/product/fonts/GoogleSansFlex-Regular.ttf` (`PageView.kt:408`) | Android system product font | Do not bundle the device-specific Google Sans Flex font. Use Segoe UI/system fallback or another permitted, redistributable font for the app and pages, and serve the selected font to pages at `/_droid/font.ttf` with its license/attribution (`DROID_DESIGN_SYSTEM.md` §3; `LICENSING_REPORT.md` Google Sans Flex exclusion) |
 | `Intent`/`Uri`/`PackageManager` link opening (`PageView.kt:666-711`) | Android intents (`intent:` URIs, tel:, geo:, mailto:) and "not Droid itself" | Windows URL handlers: `mailto:`/`tel:` via `ShellExecute`, `https:` via default browser; `intent:` has no Windows meaning (drop or map to app-provided schemes); block self-launch of Droid's own internal deep links |
@@ -1620,9 +1620,12 @@ Not run / not verified:
    explicitly flag the product rename.
 2. **Memory writes are Claude Code's**: if the Windows port's Linux environment or engine
    versions differ (or if a user runs only Codex/OpenCode/Pi), the "What I've learned" list may
-   be empty or stale; the reference only relies on Claude Code writing
-   `/root/.claude/projects/-root/memory/`. There is no Droid-side fallback or migration. Preserve
-   the paths and do not invent a second memory writer.
+   be empty or stale; the Android reference only relies on Claude Code writing
+   `/root/.claude/projects/-root/memory/`. In the Android reference there is no Droid-side
+   fallback or migration; preserve the paths and do not invent a second memory writer there.
+   On Windows, the only sanctioned writer besides Claude Code (if supported) is the
+   Droid/Pi broker memory tool operating on the same canonical store
+   (`docs/architecture/memory_compatibility.md`).
 3. **`frontmatter` is LF-only** (`Backend.kt:71-76`); keep in-memory strings and files LF. The
    `put`/`delete` shell commands use POSIX `sh`, `$$`, `grep -vF`, `ls -1`, `cat`, `mv` in
    Droid's Linux — the Windows port's Linux bridge must support these or reimplement with

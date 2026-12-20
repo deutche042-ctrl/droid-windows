@@ -74,8 +74,9 @@ Only one lease may be in `LEASED`/`FOREGROUND_*` state at a time. The lease is a
 
 - The lease has a short TTL (a Phase 6 default in the 60–120 second range, configurable and still subject to verification). It is renewed **only** while the owning run has genuinely active or immediately queued desktop work.
 - Agent "thinking", model streaming, or background non-CUA work must not keep the desktop lease alive indefinitely. If no desktop action has been dispatched within the idle window, the controller releases the lease and stops/rotates the runtime as needed.
-- An action in flight may be bounded by a per-action timeout; when it exceeds the timeout, the controller requests cancellation/revocation, reports the outcome truthfully as possibly executed, and releases the lease.
+- **Every in-flight desktop action has a mandatory per-action deadline** (configured per tool, with a bounded default; the exact Phase 6 values are subject to verification). When the deadline expires, the controller cancels the action, revokes/fences the runtime generation (the generation cannot accept further work), reports the outcome truthfully as possibly executed, releases the lease, and may start a fresh generation only before another owner dispatches.
 - A waiting run's queued request has its own wait timeout; on expiry it receives a structured `desktop_control_timeout`/busy refusal and the agent is told to retry or ask the user.
+- Heartbeats keep the lease alive only while the owner is **dispatching normally**, never to mask a hung action: a live owner with an expired action deadline is fenced and its lease released.
 
 ### 3.4 Ownership release
 
@@ -92,11 +93,11 @@ Release clears the owner's pending queue for actions not already dispatched, mar
 
 ## 4. Crash recovery and abandoned owners
 
-- **Run crash/stop:** the controller watches the owning run/task lifecycle through the Rust host and the Job Object that owns the run's processes. If the run or its adapter exits, the lease is treated as orphaned immediately: queued requests are dropped, the active action is bounded/cancelled, the runtime is revoked or rotated, and the lease is released.
+- **Run crash/stop:** the controller watches the owning run/task lifecycle through the Rust host and the Job Object that owns the run's processes. If the run or its adapter exits, the lease is treated as orphaned immediately: queued requests are dropped, the active action is cancelled, the runtime is revoked/rotated, and the lease is released.
 - **Heartbeat loss:** the owning broker/tool session must send a lease heartbeat while it is actively dispatching or waiting with work. Missing heartbeats beyond the TTL cause the same orphan recovery. A dead conversation cannot retain the lease.
 - **Controller/app crash:** the controller is in-process with the Rust host. If the app process dies, its Job Object kills its child `cua-driver` process; the driver is not a persistent service and never outlives the app as a controller-owned daemon. Lease state is in memory only and does not survive app restart. On next app start, the controller starts a clean runtime generation; no stale lease or daemon is adopted.
 - **Driver crash/hang:** the controller marks the runtime generation dead, refuses further calls on it, terminates its process tree, and starts a fresh generation only when a new request is ready. It does not silently retry the last side-effecting action; the agent must re-observe and decide.
-- **Stuck action:** because the user's real keyboard/mouse are never blocked by Droid, the user always retains physical control. The controller additionally supports Take Control/Stop (and an optional keyboard shortcut) to revoke the runtime and fence new calls. No abandoned agent can keep the desktop locked indefinitely: the lease cannot be renewed without active work and without a live owner.
+- **Stuck action:** every action has the mandatory deadline in §3.3; when it fires, the controller cancels the action, revokes/fences the runtime generation, releases the lease, and refuses to dispatch for another owner until a fresh generation is ready. Because the user's real keyboard/mouse are never blocked by Droid, the user also always retains physical control. The controller additionally supports Take Control/Stop (and an optional keyboard shortcut) to revoke the runtime and fence new calls. No abandoned agent or hung action can keep the desktop locked indefinitely.
 
 ## 5. Foreground execution and the driver policy
 
@@ -104,7 +105,7 @@ Release clears the owner's pending queue for actions not already dispatched, mar
 
 1. A foreground-class call arrives from the broker with a valid single-use user approval grant bound to the exact tool/arguments/target/expiry.
 2. The controller pauses the queue and quiesces the current background runtime: no other action is admitted; the background generation is revoked/stopped if necessary.
-3. The controller starts a temporary foreground-capable `cua-driver` generation whose manifest/policy allows **only** the approved foreground tool/target/arguments for that one call, with a short TTL and one-shot grant. It never enables `unrestricted` mode or a general foreground ceiling.
+3. The controller starts a temporary foreground-capable `cua-driver` generation whose manifest/policy allows **only** the approved foreground tool/target/arguments for that one call, with a short TTL and one-shot grant. It never enables `unrestricted` mode or a general foreground ceiling. If the pinned driver requires same-session screenshot context for a window-relative coordinate action, the controller performs a fresh read-only observation of the exact approved target inside this generation before dispatch; it does not change the approved target/arguments, and any required argument change invalidates the grant and demands a new approval.
 4. The approved action is dispatched once. On completion, timeout, denial, or error the controller revokes/stops the temporary generation and rotates back to the background-only runtime. The grant is consumed and not reusable.
 5. The controller re-observes/verifies the result and reports `confirmed` only if verified; `foreground_unavailable` or a refusal sends no additional input.
 
@@ -164,7 +165,7 @@ Audit entries never include typed text, screenshots, page content, provider keys
 These are future acceptance criteria, not work completed in Phase 0:
 
 1. Two conversations request CUA at once: only one lease owner dispatches; the other queues and receives a structured wait/result; no interleaved input, focus change, or real-cursor move occurs.
-2. A run that disappears/crashes or stops sending heartbeats loses its lease within TTL; a frozen owner cannot keep the lease; queued requests are not replayed; a fresh runtime generation is safe.
+2. A run that disappears/crashes or stops sending heartbeats loses its lease within TTL; a hung action hits its mandatory per-action deadline, is cancelled, the runtime generation is revoked/fenced, and the lease is released before another owner dispatches; queued requests are not replayed; a fresh runtime generation is safe.
 3. Four concurrent conversations where two do non-CUA work: the non-CUA work completes without waiting for the desktop lease.
 4. A foreground call approved once runs in the dedicated foreground generation and cannot enable a second unapproved foreground action; after completion the background-only runtime is restored.
 5. A background-only policy daemon rejects unapproved foreground attempts; the controller never widens policy without a fresh user approval.

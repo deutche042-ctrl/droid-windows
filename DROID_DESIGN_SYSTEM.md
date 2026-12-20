@@ -1397,8 +1397,10 @@ title bar), in CSS px. They are exposed as media queries / `ResizeObserver` toke
   (`IconBtn` 40/20); the page body uses `--droid-measure-page` max width. When the pane is
   open in a split view, the chat's inline app area is replaced by a summary chip ("Working
   in the pane", `KitChip`) so the page is not duplicated. If the app's window is resized
-  below 1200 px, the pane collapses and the page returns inline without losing page state
-  (keep the WebView alive, move it in DOM).
+  below 1200 px, the pane collapses and the page returns inline without losing page state.
+  The isolated page WebView (created by Rust in its own WebView2 environment, separate from
+  the UI WebView) is never moved in the React DOM or recreated: the host repositions/resizes
+  the existing WebView across the breakpoint (bounds/visibility), preserving its state.
 - **Full-window surfaces:** `PageActivity` becomes a full-window surface (in-app route)
   with the 56 px header and `PageComposer`, content capped at `--droid-measure-page`
   centered; `FloatPage` becomes a secondary window or in-app floating card (§9.6).
@@ -1414,7 +1416,7 @@ title bar), in CSS px. They are exposed as media queries / `ResizeObserver` toke
 | **Settings family** | Single 720 column; sub-screens push; bottom 16 + safe area | Single 720 column centered | Same 720 column; optional right pane not used; Settings stays a focused form (Android is a single list, `SettingsScreen.kt:74-156`) |
 | **Account** | Engine cards stack full width (`SettingsScreen.kt:259-285`); thinking pills wrap | Max 720 centered; engine cards same full-width rows; thinking pills rows of 4 | Max 720 centered; same components; do not turn engine cards into a 2×2 grid unless tested (identity keeps full-width rows) |
 | **Know** | List → detail push/pop (`DocScreen.kt:123-139`) | Same push/pop | Two-pane: list 320 px + editor flex (min 420 px), both within 960 measure |
-| **Setup first run** | Content column max 520 px centered; `Dots` + Dash headline; fixed 340 dp button block becomes a **sticky footer** within the column: primary 60 px, up to four `Choice` cards stacked (Pi, Free, ChatGPT, Claude; `SetupScreen.kt:416-419`), quiet row 44 px, spacing 10, padding 16 bottom; body scrolls behind | Same, 520 centered; footer pinned within main column | Same; footer max-width 520 centered; no wider variant (wizard content reads best at phone width) |
+| **Setup first run** | Content column max 520 px centered; `Dots` + Dash headline; fixed 340 dp button block becomes a **sticky footer** within the column when it fits: primary 60 px, up to four `Choice` cards stacked (Pi, Free, ChatGPT, Claude; `SetupScreen.kt:416-419`), quiet row 44 px, spacing 10, padding 16 bottom; body scrolls behind. At short viewport heights (e.g. 200% zoom), the footer itself scrolls or its choice cards move into the scrolling body so every control stays reachable | Same, 520 centered; footer pinned within main column when it fits, otherwise scrolls/moves into body at short heights | Same; footer max-width 520 centered; no wider variant (wizard content reads best at phone width); same short-height fallback |
 | **Setup maintenance** | 520 column; step rows (`SetupScreen.kt:625-650`) keep trailing actions wrapped below at narrow width (min 640 window) | 520 centered | 520 centered; error/warning cards full column width |
 | **About / Licenses** | 720 column; about headline `headlineSmall` (24/32) | 720 centered | 720 centered |
 | **Assistant panel** | Bottom sheet over the app area: full width, top corners radius 28, max height 75 % of window, scrim black at .55 (`Assistant.kt:342-345, 375-387`) | Floating sheet anchored bottom-centre 16 px above the window edge: max width 560 px, max height 70 %, radius 28 on all corners, `bg`, shadow 16, scrim black .55 | At wide (≥ 1600) may dock as a right-side panel 420 px wide, full height minus 16 px margins, radius 28, `bg`, shadow 16, no scrim; otherwise the same floating sheet. Keep the 36×4 grabber and 40 px header (`Assistant.kt:391-400`) |
@@ -1601,10 +1603,13 @@ build; compare side by side at the same logical sizes.
    listening state (`ListenBar` + big heard bubble); snackbar with Undo.
 3. **Chat "now":** working with live `StepsList`; working with Dash-framed live screen and
    "Do it myself" chip; waiting page; app page with "Going" overlay; `hands` state (held
-   screen waiting on the owner, "Do it myself" NextStep); Watch screen ("Do it myself":
-   connecting / nothing-yet / yours words, framed live screen, keyboard/Done/Back bar);
-   answer-in-words short (20/29) and long; failed (Open Setup + quiet Try again); stopped;
-   held-screen line; coming-up line; StepsSheet; nothing-yet state.
+   screen waiting on the owner, "Do it myself" NextStep); **Android reference-only:** Watch
+   screen ("Do it myself": connecting / nothing-yet / yours words, framed live screen,
+   keyboard/Done/Back bar); **Windows captures:** input-free **Take Control** state (stop
+   control visible, no keyboard/Done/Back bar) and **read-only Live Workspace** (target
+   identity, delivery mode, state/effect/refusal indicators); answer-in-words short (20/29)
+   and long; failed (Open Setup + quiet Try again); stopped; held-screen line; coming-up
+   line; StepsSheet; nothing-yet state.
 4. **Composer:** rest, typeOnly, listening, typing empty/non-empty, attachments (screen,
    image, file chip, big previews), command list (`/`), hardware-keyboard Enter/Shift+Enter
    behaviour (Windows).
@@ -1617,10 +1622,11 @@ build; compare side by side at the same logical sizes.
    downloaded, model not downloaded, no voiceprint, enrolled rows with enabled/disabled
    states, ENROLL reading-aloud card, TRY listening/result, paused misses, note, busy
    progress, error, delete confirm); About; Licenses; LanguageSheet.
-7. **Setup:** maintenance screen (root/ADB variants, Wireless-debugging pairing steps,
-   secure settings, manual port, step states, progress bar, error cards, provider form,
-   QR/code states) and first-run pages HELLO, CONNECT (root, ADB pairing steps, secure
-   settings), PICK, WAIT, CHATGPT, CLAUDE, PI_PROVIDER, FIX, SCREEN, TROUBLE, READY.
+7. **Setup:** **Android reference-only captures:** maintenance screen root/ADB variants,
+   Wireless-debugging pairing steps, secure settings, manual port; **Windows captures:**
+   first-run pages HELLO, CONNECT (Windows provider/runtime setup, no root/ADB),
+   PICK, WAIT, PI_PROVIDER, FIX, READY, plus step states/progress bar/error cards/provider
+   form/maintenance verification (no root/ADB/Linux screens).
 8. **Sheets/dialogs:** ActionSheet (with/without title), ConfirmDialog normal/danger,
    TextDialog, AttachSheet, chat menu, ComingUpSheet (empty + items), LanguageSheet,
    DropdownMenu, StepsSheet — on Windows also at compact (bottom sheet) and medium+
