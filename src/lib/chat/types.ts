@@ -1,0 +1,79 @@
+/**
+ * Shared conversation and message types for the Droid Windows UI.
+ *
+ * These types mirror the Android Store.kt model closely enough for the Phase 3
+ * Pi runtime adapter to map engine events onto the same structures without
+ * rewriting the interface. Nothing in this module talks to a runtime.
+ */
+
+export type MessageRole = "user" | "assistant" | "system";
+
+export type MessageStatus = "streaming" | "complete" | "error" | "stopped";
+
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  size: number;
+  kind: "file" | "image";
+}
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  role: MessageRole;
+  text: string;
+  createdAt: string;
+  status: MessageStatus;
+  attachments?: ChatAttachment[];
+  error?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  preview: string;
+  updatedAt: string;
+  pinned?: boolean;
+  needsYou?: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  messages: ChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+  pinned?: boolean;
+}
+
+export interface SendMessageInput {
+  conversationId: string;
+  text: string;
+  attachments: ChatAttachment[];
+}
+
+/**
+ * Handlers a runtime implementation calls while a turn is in progress.
+ * The UI owns the optimistic user message; a runtime reports assistant
+ * updates through onMessage, errors through onError, and completion through
+ * onDone (a future Pi adapter may call onMessage repeatedly while streaming).
+ */
+export interface ChatStreamHandlers {
+  onMessage: (message: ChatMessage) => void;
+  onError: (message: string) => void;
+  onDone: () => void;
+}
+
+/**
+ * Explicit runtime boundary between the chat UI and the agent runtime.
+ * Phase 3 supplies a host-backed implementation; the UI never synthesizes
+ * assistant replies itself.
+ */
+export interface ChatService {
+  readonly kind: "unavailable" | "host" | "preview";
+  listConversations(): Promise<ConversationSummary[]>;
+  getConversation(id: string): Promise<Conversation>;
+  createConversation(): Promise<Conversation>;
+  sendMessage(input: SendMessageInput, handlers: ChatStreamHandlers): Promise<void>;
+  cancelRun(conversationId: string): Promise<void>;
+}
