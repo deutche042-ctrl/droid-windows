@@ -3,6 +3,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 
 const adapterPath = path.resolve(__dirname, "..", "adapter.js");
@@ -59,6 +61,65 @@ function parseEvents(stdout) {
     .split(/\r?\n/)
     .filter((line) => line.trim().length > 0)
     .map((line) => JSON.parse(line));
+}
+
+function launchAdapter(extraEnv = {}) {
+  const child = spawn(
+    process.execPath,
+    [adapterPath, "--pi-cli", mockPiPath, "--model", "test-model", "--thinking", "off", "--session-id", "pi-test-session"],
+    { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...extraEnv } },
+  );
+  const events = [];
+  let stdoutBuffer = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdoutBuffer += chunk;
+    let newline = stdoutBuffer.indexOf("\n");
+    while (newline !== -1) {
+      const line = stdoutBuffer.slice(0, newline).trim();
+      stdoutBuffer = stdoutBuffer.slice(newline + 1);
+      newline = stdoutBuffer.indexOf("\n");
+      if (line.length > 0) {
+        events.push(JSON.parse(line));
+      }
+    }
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const waitForEvent = (predicate, timeoutMs = 10000) =>
+    new Promise((resolve, reject) => {
+      const deadline = Date.now() + timeoutMs;
+      const tick = () => {
+        const found = events.find(predicate);
+        if (found) {
+          resolve(found);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          reject(new Error(`Timed out waiting for adapter event; events=${JSON.stringify(events)} stderr=${stderr}`));
+          return;
+        }
+        setTimeout(tick, 10);
+      };
+      tick();
+    });
+  const done = new Promise((resolve) => {
+    const watchdog = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Already exited.
+      }
+    }, 30000);
+    child.on("close", (code) => {
+      clearTimeout(watchdog);
+      resolve({ code, events, stderr });
+    });
+  });
+  return { child, events, waitForEvent, done };
 }
 
 test("adapter translates Pi text deltas, tool activity, session id and completion", async () => {
@@ -174,4 +235,67 @@ test("adapter routes a Pi stdin error through finalize and emits done", { timeou
   assert.equal(final.type, "done");
   assert.equal(final.ok, false);
   assert.match(final.error, /Could not send the prompt to Pi: simulated EPIPE/i);
+});
+
+test("adapter waits for the host prompt handshake before spawning Pi", { timeout: 20000 }, async () => {
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "droid-adapter-handshake-"));
+  const { child, waitForEvent, done } = launchAdapter({ PI_CODING_AGENT_DIR: agentDir });
+  try {
+    await waitForEvent((event) => event.type === "ready");
+    assert.equal(fs.existsSync(path.join(agentDir, "pi.pid")), false);
+    child.stdin.write(`${JSON.stringify({ type: "prompt", message: "hello tool" })}\n`);
+    await waitForEvent((event) => event.type === "done");
+    assert.equal(fs.existsSync(path.join(agentDir, "pi.pid")), true);
+    const result = await done;
+    assert.equal(result.code, 0);
+    assert.equal(result.events[result.events.length - 1].ok, true);
+  } finally {
+    try {
+      child.kill();
+    } catch {
+      // Already exited.
+    }
+    fs.rmSync(agentDir, { recursive: true, force: true });
+  }
+});
+
+test("adapter rejects malformed initial host input with a terminal result", { timeout: 15000 }, async () => {
+  const { child, waitForEvent, done } = launchAdapter();
+  try {
+    await waitForEvent((event) => event.type === "ready");
+    child.stdin.write("this is not json\n");
+    const finalEvent = await waitForEvent((event) => event.type === "done");
+    assert.equal(finalEvent.type, "done");
+    assert.equal(finalEvent.ok, false);
+    assert.match(finalEvent.error, /Invalid startup command/i);
+    const result = await done;
+    assert.ok(result.events.some((event) => event.type === "error"));
+  } finally {
+    try {
+      child.kill();
+    } catch {
+      // Already exited.
+    }
+  }
+});
+
+test("adapter cancels before startup without spawning Pi", { timeout: 15000 }, async () => {
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "droid-adapter-prestart-cancel-"));
+  const { child, waitForEvent, done } = launchAdapter({ PI_CODING_AGENT_DIR: agentDir });
+  try {
+    await waitForEvent((event) => event.type === "ready");
+    child.stdin.write(`${JSON.stringify({ type: "cancel" })}\n`);
+    const finalEvent = await waitForEvent((event) => event.type === "done");
+    assert.equal(finalEvent.type, "done");
+    assert.equal(finalEvent.cancelled, true);
+    assert.equal(fs.existsSync(path.join(agentDir, "pi.pid")), false);
+    await done;
+  } finally {
+    try {
+      child.kill();
+    } catch {
+      // Already exited.
+    }
+    fs.rmSync(agentDir, { recursive: true, force: true });
+  }
 });

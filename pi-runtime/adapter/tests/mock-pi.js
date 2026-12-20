@@ -1,11 +1,30 @@
 "use strict";
 
 // Deterministic mock of the Pi CLI RPC protocol for adapter tests.
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
 const sessionId = "pi-mock-123456";
 const fixtureDir = path.join(__dirname, "fixtures");
+
+const agentDir = process.env.PI_CODING_AGENT_DIR || "";
+if (agentDir) {
+  try {
+    fs.writeFileSync(path.join(agentDir, "pi.pid"), String(process.pid));
+    if (process.env.MOCK_PI_SPAWN_CHILD === "1") {
+      const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      if (descendant.pid) {
+        fs.writeFileSync(path.join(agentDir, "pi-child.pid"), String(descendant.pid));
+      }
+    }
+  } catch {
+    // Probe files are test-only; ignore write failures.
+  }
+}
 
 function out(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);

@@ -954,6 +954,8 @@ impl PiRuntime {
             "type": "prompt",
             "message": format!("{text}{attachment_note}"),
         });
+        // The adapter does not spawn Pi until this first valid prompt arrives;
+        // Job Object assignment above has completed, so Pi inherits membership.
         let mut stdin = stdin;
         if writeln!(stdin, "{prompt_line}").is_err() || stdin.flush().is_err() {
             tree.terminate();
@@ -1499,6 +1501,9 @@ mod tests {
 
     #[test]
     fn shutdown_waits_for_run_finalization_and_removes_run_dir() {
+        let _guard = crate::process_tree::ASSIGN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = temp_root("shutdown-wait");
         let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
         let runtime = PiRuntime::from_paths(paths, None);
@@ -1554,5 +1559,525 @@ mod tests {
             cap_chars("short diagnostic", STDERR_LAST_MAX_CHARS),
             "short diagnostic"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    mod host_integration {
+        use super::*;
+        use crate::process_tree::{wait_for_process_exit, ASSIGN_TEST_LOCK};
+        use serde_json::{json, Value};
+        use std::io::{BufRead, Write};
+        use std::sync::mpsc::{self, RecvTimeoutError};
+
+        struct TestEnvGuard {
+            key: &'static str,
+        }
+
+        impl TestEnvGuard {
+            fn set(key: &'static str, value: &str) -> Self {
+                std::env::set_var(key, value);
+                Self { key }
+            }
+        }
+
+        impl Drop for TestEnvGuard {
+            fn drop(&mut self) {
+                std::env::remove_var(self.key);
+            }
+        }
+
+        fn node_executable() -> PathBuf {
+            if let Some(explicit) = std::env::var_os("NODE_EXE") {
+                let path = PathBuf::from(explicit);
+                if path.is_file() {
+                    return path;
+                }
+            }
+            if let Some(paths) = std::env::var_os("PATH") {
+                for directory in std::env::split_paths(&paths) {
+                    let candidate = directory.join("node.exe");
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                }
+            }
+            panic!("node.exe was not found on PATH for host integration tests");
+        }
+
+        fn repo_root() -> PathBuf {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("repo root")
+                .to_path_buf()
+        }
+
+        fn mock_pi_path() -> PathBuf {
+            repo_root()
+                .join("pi-runtime")
+                .join("adapter")
+                .join("tests")
+                .join("mock-pi.js")
+        }
+
+        fn integration_paths(root: &Path, node_exe: &Path, pi_cli: &Path) -> RuntimePaths {
+            let droid = root.join("local").join("Droid");
+            let agent_root = droid.join("agent");
+            let pi_root = agent_root.join("pi");
+            RuntimePaths {
+                node_exe: node_exe.to_path_buf(),
+                pi_cli: pi_cli.to_path_buf(),
+                adapter_js: repo_root()
+                    .join("pi-runtime")
+                    .join("adapter")
+                    .join("adapter.js"),
+                provider_js: repo_root()
+                    .join("pi-runtime")
+                    .join("adapter")
+                    .join("provider.js"),
+                session_dir: pi_root.join("sessions"),
+                runs_dir: pi_root.join("runs"),
+                workspace_root: droid.join("workspaces"),
+                conversations_file: droid.join("data").join("conversations.json"),
+                sessions_file: pi_root.join("sessions.json"),
+                provider_config: droid.join("providers").join("provider.json"),
+                provider_secret: droid.join("secrets").join("provider.bin"),
+                system_brief: agent_root.join("droid").join("system.md"),
+            }
+        }
+
+        fn runtime_with_mock(root: &Path) -> PiRuntime {
+            let paths = integration_paths(root, &node_executable(), &mock_pi_path());
+            let runtime = PiRuntime::from_paths(paths, None);
+            assert_eq!(runtime.status().state, "ready");
+            let config = ProviderConfig {
+                name: "Integration Test".to_string(),
+                base_url: "https://api.example.com/v1".to_string(),
+                api: "openai-completions".to_string(),
+                model: "mock-model".to_string(),
+                context_window: 8_192,
+                max_tokens: 1_024,
+                reasoning: true,
+                thinking_levels: provider::THINKING_LEVELS
+                    .iter()
+                    .map(|level| level.to_string())
+                    .collect(),
+                thinking_level: "off".to_string(),
+                models: Vec::new(),
+            };
+            runtime.save_provider(config, None).expect("save provider");
+            assert!(runtime.status().provider_configured);
+            runtime
+        }
+
+        fn wait_for_file(path: &Path, timeout: Duration) -> bool {
+            wait_until(timeout, || path.is_file())
+        }
+
+        fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
+            let deadline = Instant::now() + timeout;
+            loop {
+                if predicate() {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn read_pid(path: &Path) -> u32 {
+            fs::read_to_string(path)
+                .expect("pid file")
+                .trim()
+                .parse::<u32>()
+                .expect("pid value")
+        }
+
+        fn wait_for_assistant<F>(
+            runtime: &PiRuntime,
+            conversation_id: &str,
+            assistant_id: &str,
+            timeout: Duration,
+            predicate: F,
+        ) -> ChatMessage
+        where
+            F: Fn(&ChatMessage) -> bool,
+        {
+            let deadline = Instant::now() + timeout;
+            let mut last = None;
+            loop {
+                if let Ok(conversation) = runtime.get_conversation(conversation_id) {
+                    if let Some(message) = conversation
+                        .messages
+                        .into_iter()
+                        .find(|message| message.id == assistant_id)
+                    {
+                        if predicate(&message) {
+                            return message;
+                        }
+                        last = Some(message);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    panic!("timed out waiting for assistant message; last={last:?}");
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn contains_file_named(directory: &Path, name: &str) -> bool {
+            let Ok(entries) = fs::read_dir(directory) else {
+                return false;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    if contains_file_named(&path, name) {
+                        return true;
+                    }
+                } else if path.file_name().and_then(|value| value.to_str()) == Some(name) {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn send_slow_turn(
+            runtime: &PiRuntime,
+            conversation_id: &str,
+        ) -> SendMessageResponse {
+            runtime
+                .send_message(SendMessageInput {
+                    conversation_id: conversation_id.to_string(),
+                    text: "slow response".to_string(),
+                    attachments: Vec::new(),
+                })
+                .expect("send slow turn")
+        }
+
+        #[test]
+        fn handshake_keeps_adapter_pi_and_descendant_in_same_job() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let root = temp_root("handshake-job");
+            let agent_dir = root.join("agent");
+            fs::create_dir_all(&agent_dir).expect("agent dir");
+            let workspace = root.join("workspace");
+            fs::create_dir_all(&workspace).expect("workspace");
+            let tree = ProcessTree::create().expect("job");
+            let mut command = Command::new(node_executable());
+            command
+                .arg(
+                    repo_root()
+                        .join("pi-runtime")
+                        .join("adapter")
+                        .join("adapter.js"),
+                )
+                .arg("--pi-cli")
+                .arg(mock_pi_path())
+                .arg("--model")
+                .arg("mock-model")
+                .arg("--thinking")
+                .arg("off")
+                .arg("--session-id")
+                .arg("droid-job-handshake")
+                .current_dir(&workspace)
+                .env("PI_CODING_AGENT_DIR", &agent_dir)
+                .env("MOCK_PI_SPAWN_CHILD", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut child = command.spawn().expect("spawn adapter");
+            tree.assign(&child).expect("assign adapter");
+            let stdout = child.stdout.take().expect("stdout");
+            let (sender, receiver) = mpsc::channel::<String>();
+            let reader = thread::spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines().map_while(Result::ok) {
+                    if sender.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+
+            let mut saw_ready = false;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Ok(line) => {
+                        if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                            if event.get("type").and_then(Value::as_str) == Some("ready") {
+                                saw_ready = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            assert!(saw_ready, "adapter must emit ready before receiving a prompt");
+            assert!(
+                !agent_dir.join("pi.pid").exists(),
+                "Pi must not spawn before the host start/prompt handshake"
+            );
+            assert!(tree.contains(&child).expect("adapter membership"));
+            assert!(!contains_file_named(&agent_dir, "pi.pid"));
+
+            {
+                let stdin = child.stdin.as_mut().expect("adapter stdin");
+                let prompt = json!({"type": "prompt", "message": "slow response"});
+                writeln!(stdin, "{prompt}").expect("write start/prompt");
+                stdin.flush().expect("flush start/prompt");
+            }
+            assert!(
+                wait_for_file(&agent_dir.join("pi.pid"), Duration::from_secs(20)),
+                "Pi must spawn after the startup handshake"
+            );
+            assert!(
+                wait_for_file(&agent_dir.join("pi-child.pid"), Duration::from_secs(20)),
+                "Pi descendant must spawn"
+            );
+            let pi_pid = read_pid(&agent_dir.join("pi.pid"));
+            let child_pid = read_pid(&agent_dir.join("pi-child.pid"));
+            let adapter_pid = child.id();
+
+            let mut saw_partial = false;
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline {
+                match receiver.recv_timeout(Duration::from_millis(100)) {
+                    Ok(line) => {
+                        if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                            if event.get("type").and_then(Value::as_str) == Some("assistant_text")
+                            {
+                                saw_partial = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            assert!(saw_partial, "actual adapter should stream Pi text");
+            assert!(tree.contains_pid(adapter_pid).expect("adapter membership"));
+            assert!(tree.contains_pid(pi_pid).expect("Pi membership"));
+            assert!(tree.contains_pid(child_pid).expect("descendant membership"));
+
+            tree.terminate();
+            let status = child.wait().expect("wait adapter");
+            assert!(!status.success());
+            assert!(wait_for_process_exit(adapter_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(pi_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(child_pid, Duration::from_secs(10)));
+            let _ = reader.join();
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn job_assignment_failure_prevents_pi_start() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let root = temp_root("assign-fail");
+            let runtime = runtime_with_mock(&root);
+            let conversation = runtime.create_conversation().expect("create conversation");
+            crate::process_tree::fail_next_assign();
+            let result = runtime.send_message(SendMessageInput {
+                conversation_id: conversation.id.clone(),
+                text: "hello".to_string(),
+                attachments: Vec::new(),
+            });
+            let error = result.expect_err("assignment failure must reject send");
+            assert!(error.contains("simulated Job Object assignment failure"));
+            let conversation = runtime
+                .get_conversation(&conversation.id)
+                .expect("conversation");
+            let assistant = conversation.messages.last().expect("assistant placeholder");
+            assert_eq!(assistant.role, "assistant");
+            assert_eq!(assistant.status, "error");
+            assert!(assistant
+                .error
+                .as_deref()
+                .unwrap_or("")
+                .contains("simulated Job Object assignment failure"));
+            let (active, runs, workspace_root) = {
+                let inner = runtime.lock();
+                (
+                    inner.active.is_none(),
+                    fs::read_dir(&inner.paths.runs_dir)
+                        .expect("runs dir")
+                        .count(),
+                    inner.paths.workspace_root.clone(),
+                )
+            };
+            assert!(active);
+            assert_eq!(runs, 0, "failed assignment must remove the run directory");
+            assert!(!contains_file_named(&workspace_root, "pi.pid"));
+            assert!(!contains_file_named(&root, "pi.pid"));
+            assert!(!contains_file_named(&root, "pi-child.pid"));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn cancellation_terminates_adapter_pi_and_descendant() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _env = TestEnvGuard::set("MOCK_PI_SPAWN_CHILD", "1");
+            let root = temp_root("cancel-tree");
+            let runtime = runtime_with_mock(&root);
+            let conversation = runtime.create_conversation().expect("create conversation");
+            let response = send_slow_turn(&runtime, &conversation.id);
+            let run_dir = {
+                let inner = runtime.lock();
+                inner
+                    .active
+                    .as_ref()
+                    .expect("active run")
+                    .run_dir
+                    .clone()
+            };
+            assert!(wait_for_file(&run_dir.join("pi.pid"), Duration::from_secs(20)));
+            assert!(wait_for_file(
+                &run_dir.join("pi-child.pid"),
+                Duration::from_secs(20)
+            ));
+            let pi_pid = read_pid(&run_dir.join("pi.pid"));
+            let descendant_pid = read_pid(&run_dir.join("pi-child.pid"));
+            let _ = wait_for_assistant(
+                &runtime,
+                &conversation.id,
+                &response.assistant_message_id,
+                Duration::from_secs(20),
+                |message| message.text.contains("Partial"),
+            );
+            let adapter_pid = {
+                let inner = runtime.lock();
+                let active = inner.active.as_ref().expect("active run");
+                assert!(active.tree.contains_pid(pi_pid).expect("Pi membership"));
+                assert!(active
+                    .tree
+                    .contains_pid(descendant_pid)
+                    .expect("descendant membership"));
+                active.child.id()
+            };
+            runtime.cancel_run(&conversation.id).expect("cancel run");
+            assert!(wait_for_process_exit(adapter_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(pi_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(descendant_pid, Duration::from_secs(10)));
+            assert!(runtime.lock().active.is_none());
+            assert!(!run_dir.exists());
+            let message = runtime
+                .get_conversation(&conversation.id)
+                .expect("conversation")
+                .messages
+                .into_iter()
+                .find(|message| message.id == response.assistant_message_id)
+                .expect("assistant message");
+            assert_eq!(message.status, "stopped");
+            assert!(!contains_file_named(&root, "pi.pid"));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn shutdown_terminates_adapter_pi_and_descendant() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _env = TestEnvGuard::set("MOCK_PI_SPAWN_CHILD", "1");
+            let root = temp_root("shutdown-tree");
+            let runtime = runtime_with_mock(&root);
+            let conversation = runtime.create_conversation().expect("create conversation");
+            let response = send_slow_turn(&runtime, &conversation.id);
+            let run_dir = {
+                let inner = runtime.lock();
+                inner
+                    .active
+                    .as_ref()
+                    .expect("active run")
+                    .run_dir
+                    .clone()
+            };
+            assert!(wait_for_file(&run_dir.join("pi.pid"), Duration::from_secs(20)));
+            assert!(wait_for_file(
+                &run_dir.join("pi-child.pid"),
+                Duration::from_secs(20)
+            ));
+            let pi_pid = read_pid(&run_dir.join("pi.pid"));
+            let descendant_pid = read_pid(&run_dir.join("pi-child.pid"));
+            let _ = wait_for_assistant(
+                &runtime,
+                &conversation.id,
+                &response.assistant_message_id,
+                Duration::from_secs(20),
+                |message| message.text.contains("Partial"),
+            );
+            let adapter_pid = {
+                let inner = runtime.lock();
+                let active = inner.active.as_ref().expect("active run");
+                assert!(active.tree.contains_pid(pi_pid).expect("Pi membership"));
+                assert!(active
+                    .tree
+                    .contains_pid(descendant_pid)
+                    .expect("descendant membership"));
+                active.child.id()
+            };
+            runtime.shutdown_all();
+            assert!(wait_for_process_exit(adapter_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(pi_pid, Duration::from_secs(10)));
+            assert!(wait_for_process_exit(descendant_pid, Duration::from_secs(10)));
+            assert!(runtime.lock().active.is_none());
+            assert!(!run_dir.exists());
+            let message = runtime
+                .get_conversation(&conversation.id)
+                .expect("conversation")
+                .messages
+                .into_iter()
+                .find(|message| message.id == response.assistant_message_id)
+                .expect("assistant message");
+            assert_eq!(message.status, "stopped");
+            assert!(!contains_file_named(&root, "pi.pid"));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn host_streams_turn_through_actual_adapter() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let root = temp_root("host-stream");
+            let runtime = runtime_with_mock(&root);
+            let conversation = runtime.create_conversation().expect("create conversation");
+            let response = runtime
+                .send_message(SendMessageInput {
+                    conversation_id: conversation.id.clone(),
+                    text: "hello tool".to_string(),
+                    attachments: Vec::new(),
+                })
+                .expect("send turn");
+            let message = wait_for_assistant(
+                &runtime,
+                &conversation.id,
+                &response.assistant_message_id,
+                Duration::from_secs(20),
+                |message| message.status != "streaming",
+            );
+            assert_eq!(message.status, "complete");
+            assert!(message.text.contains("Hello from Pi."));
+            assert!(runtime.lock().active.is_none());
+            let stored = runtime.get_conversation(&conversation.id).expect("conversation");
+            assert_eq!(stored.title, "Hello tool");
+            let assistant = stored
+                .messages
+                .into_iter()
+                .find(|message| message.id == response.assistant_message_id)
+                .expect("assistant message");
+            assert_eq!(assistant.status, "complete");
+            assert!(runtime.lock().paths.sessions_file.is_file());
+            let _ = fs::remove_dir_all(root);
+        }
     }
 }

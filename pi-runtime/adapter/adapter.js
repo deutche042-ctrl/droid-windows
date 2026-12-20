@@ -1,8 +1,10 @@
 "use strict";
 
 // Droid for Windows Pi adapter.
-// Spawns the bundled Pi CLI in RPC mode for one turn, translates Pi JSONL
-// events to Droid adapter events on stdout, and enforces the turn watchdog.
+// Starts in a passive handshake state without spawning Pi. The first valid
+// host prompt line starts the Pi CLI; the host sends it only after assigning
+// the adapter to its Windows Job Object, so Pi inherits Job membership.
+// Translates Pi JSONL events to Droid adapter events and enforces the watchdog.
 // CommonJS so it runs directly with the bundled node.exe without a package type.
 
 const { spawn } = require("node:child_process");
@@ -151,12 +153,7 @@ function main() {
     piArgs.push("--session-id", options.sessionId);
   }
 
-  const child = spawn(process.execPath, piArgs, {
-    env: process.env,
-    stdio: ["pipe", "pipe", "pipe"],
-    windowsHide: true,
-  });
-
+  let child = null;
   let promptSent = false;
   let done = false;
   let error = null;
@@ -198,7 +195,7 @@ function main() {
       sessionId: sessionId || undefined,
       error: safeError || undefined,
     });
-    if (!child.killed && !exited) {
+    if (child !== null && !child.killed && !exited) {
       try {
         child.stdin.end();
       } catch {
@@ -217,11 +214,27 @@ function main() {
     }
   }
 
+  function exitAdapter() {
+    if (adapterExited) {
+      return;
+    }
+    adapterExited = true;
+    try {
+      process.stdin.destroy();
+    } catch {
+      // stdin may already be closed.
+    }
+    process.stdout.write("", () => {
+      process.exit(0);
+    });
+  }
+
   function resetStallTimer() {
     if (stallTimer) {
       clearTimeout(stallTimer);
+      stallTimer = null;
     }
-    if (done) {
+    if (done || child === null) {
       return;
     }
     stallTimer = setTimeout(() => {
@@ -441,83 +454,123 @@ function main() {
     }
   }
 
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  process.stdin.setEncoding("utf8");
-
-  child.stdout.on("data", processStdout);
-  child.stderr.on("data", processStderr);
-  child.stdin.on("error", (err) => {
-    if (done) {
-      return;
-    }
-    const message = `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`;
-    finalize(false, message, false);
-    try {
-      child.kill();
-    } catch {
-      // Already exited.
-    }
-  });
-  process.stdin.on("error", () => {
-    if (!done) {
-      cancelled = true;
-      finalize(false, "The prompt channel closed before the turn finished.", true);
-    }
-  });
-
-  function exitAdapter() {
-    if (adapterExited) {
-      return;
-    }
-    adapterExited = true;
-    try {
-      process.stdin.destroy();
-    } catch {
-      // stdin may already be closed.
-    }
-    process.stdout.write("", () => {
-      process.exit(0);
+  function attachChild(piChild) {
+    piChild.stdout.setEncoding("utf8");
+    piChild.stderr.setEncoding("utf8");
+    piChild.stdout.on("data", processStdout);
+    piChild.stderr.on("data", processStderr);
+    piChild.stdin.on("error", (err) => {
+      if (done) {
+        return;
+      }
+      const message = `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`;
+      finalize(false, message, false);
+      try {
+        piChild.kill();
+      } catch {
+        // Already exited.
+      }
+    });
+    piChild.on("error", (err) => {
+      error = `Could not start Pi: ${err && err.message ? err.message : "unknown error"}`;
+      finalize(false, error, false);
+      exitAdapter();
+    });
+    piChild.on("exit", (code) => {
+      exited = true;
+      if (exitTimer) {
+        clearTimeout(exitTimer);
+        exitTimer = null;
+      }
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+      flushStderrPartial();
+      if (!done) {
+        const codeValue = typeof code === "number" ? code : -1;
+        if (aborted) {
+          finalize(false, abortedMessage || tentativeError || "The turn was aborted", false);
+        } else if (cancelled) {
+          finalize(false, null, true);
+        } else if (!promptSent) {
+          finalize(false, "Pi ended before the prompt was sent", false);
+        } else if (lastError) {
+          finalize(false, lastError, false);
+        } else {
+          const message = lastStderrLine.length > 0
+            ? lastStderrLine
+            : codeValue !== 0
+              ? `Pi exited with code ${codeValue}`
+              : "Pi ended before the turn finished";
+          finalize(false, message, false);
+        }
+      }
+      exitAdapter();
     });
   }
 
-  child.on("error", (err) => {
-    error = `Could not start Pi: ${err && err.message ? err.message : "unknown error"}`;
-    finalize(false, error, false);
-    exitAdapter();
-  });
+  function startPi() {
+    if (child !== null) {
+      return child;
+    }
+    exited = false;
+    const spawned = spawn(process.execPath, piArgs, {
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    child = spawned;
+    attachChild(spawned);
+    resetStallTimer();
+    return spawned;
+  }
 
-  child.on("exit", (code) => {
-    exited = true;
-    if (exitTimer) {
-      clearTimeout(exitTimer);
-      exitTimer = null;
+  function startPrompt(message) {
+    if (promptSent || done) {
+      return;
     }
-    if (stallTimer) {
-      clearTimeout(stallTimer);
-      stallTimer = null;
+    promptSent = true;
+    let piChild;
+    try {
+      piChild = startPi();
+    } catch (err) {
+      finalize(false, `Could not start Pi: ${err && err.message ? err.message : "unknown error"}`, false);
+      exitAdapter();
+      return;
     }
-    flushStderrPartial();
-    if (!done) {
-      const codeValue = typeof code === "number" ? code : -1;
-      if (aborted) {
-        finalize(false, abortedMessage || tentativeError || "The turn was aborted", false);
-      } else if (cancelled) {
-        finalize(false, null, true);
-      } else if (!promptSent) {
-        finalize(false, "Pi ended before the prompt was sent", false);
-      } else if (lastError) {
-        finalize(false, lastError, false);
-      } else {
-        const message = lastStderrLine.length > 0
-          ? lastStderrLine
-          : codeValue !== 0
-            ? `Pi exited with code ${codeValue}`
-            : "Pi ended before the turn finished";
-        finalize(false, message, false);
+    if (process.env.DROID_PI_TEST_STDIN_FAIL === "1") {
+      piChild.stdin.emit("error", new Error("simulated EPIPE"));
+      return;
+    }
+    try {
+      piChild.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message })}\n`);
+    } catch (err) {
+      finalize(false, `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`, false);
+      try {
+        piChild.kill();
+      } catch {
+        // Already exited.
       }
     }
-    exitAdapter();
+  }
+
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("error", () => {
+    if (!done) {
+      cancelled = true;
+      if (child !== null) {
+        try {
+          child.kill();
+        } catch {
+          // Already exited.
+        }
+        finalize(false, "The prompt channel closed before the turn finished.", true);
+      } else {
+        finalize(false, "The prompt channel closed before the turn finished.", true);
+        exitAdapter();
+      }
+    }
   });
 
   let stdinBuffer = "";
@@ -535,51 +588,57 @@ function main() {
       try {
         command = JSON.parse(line);
       } catch {
-        continue;
+        if (child === null && !done) {
+          finalize(false, "Invalid startup command received from host.", false);
+          exitAdapter();
+        }
+        return;
       }
       if (command && command.type === "cancel") {
         if (!done) {
           cancelled = true;
-          try {
-            child.kill();
-          } catch {
-            // Already exited.
-          }
-          finalize(false, null, true);
-        }
-      } else if (command && command.type === "prompt" && !promptSent) {
-        promptSent = true;
-        const message = typeof command.message === "string" ? command.message : "";
-        if (process.env.DROID_PI_TEST_STDIN_FAIL === "1") {
-          child.stdin.emit("error", new Error("simulated EPIPE"));
-          return;
-        }
-        try {
-          child.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message })}\n`);
-        } catch (err) {
-          finalize(false, `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`, false);
-          try {
-            child.kill();
-          } catch {
-            // Already exited.
+          if (child !== null) {
+            try {
+              child.kill();
+            } catch {
+              // Already exited.
+            }
+            finalize(false, null, true);
+          } else {
+            finalize(false, null, true);
+            exitAdapter();
           }
         }
+      } else if (command && command.type === "prompt") {
+        if (!promptSent) {
+          const message = typeof command.message === "string" ? command.message : "";
+          startPrompt(message);
+        }
+      } else if (child === null && !done) {
+        finalize(false, "Invalid startup command received from host.", false);
+        exitAdapter();
+        return;
       }
     }
   });
   process.stdin.on("end", () => {
     if (!done) {
       cancelled = true;
-      try {
-        child.kill();
-      } catch {
-        // Already exited.
+      if (child !== null) {
+        try {
+          child.kill();
+        } catch {
+          // Already exited.
+        }
+        finalize(false, "The prompt channel closed before the turn finished.", true);
+      } else {
+        finalize(false, "The prompt channel closed before the turn finished.", true);
+        exitAdapter();
       }
-      finalize(false, "The prompt channel closed before the turn finished.", true);
     }
   });
 
-  resetStallTimer();
+  emit({ type: "ready" });
 }
 
 main();
