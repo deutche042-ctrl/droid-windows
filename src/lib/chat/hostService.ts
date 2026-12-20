@@ -60,7 +60,7 @@ export function createHostChatService(): ChatService {
           }
         };
 
-        listen<HostChatEvent>("chat-event", (event) => {
+        const onEvent = (event: { payload: HostChatEvent }): void => {
           const payload = event.payload;
           if (payload.conversationId !== input.conversationId) {
             return;
@@ -81,32 +81,39 @@ export function createHostChatService(): ChatService {
             handlers.onDone();
             resolve();
           }
-        })
-          .then((stop) => {
-            unlisten = stop;
-            if (settled) {
-              cleanup();
-            }
-          })
-          .catch((error: unknown) => {
+        };
+
+        void (async () => {
+          let stop: UnlistenFn;
+          try {
+            stop = await listen<HostChatEvent>("chat-event", onEvent);
+          } catch (error) {
             if (!settled) {
               settled = true;
               reject(error);
             }
-          });
-
-        invoke<SendMessageResponse>("chat_send_message", { input })
-          .then((response) => {
+            return;
+          }
+          if (settled) {
+            stop();
+            return;
+          }
+          unlisten = stop;
+          try {
+            const response = await invoke<SendMessageResponse>("chat_send_message", { input });
+            if (settled) {
+              return;
+            }
             runId = response.runId;
             handlers.onAccepted?.();
-          })
-          .catch((error: unknown) => {
+          } catch (error) {
             if (!settled) {
               settled = true;
               cleanup();
               reject(error);
             }
-          });
+          }
+        })();
       });
     },
     async cancelRun(conversationId: string): Promise<void> {

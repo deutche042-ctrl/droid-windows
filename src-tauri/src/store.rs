@@ -1,8 +1,9 @@
 //! Minimal Droid conversation store and Pi session mapping for Phase 3.
 //!
 //! Data lives under `%LOCALAPPDATA%\Droid` (or a test-provided root) and is
-//! written with temp-file + replace semantics. The full Phase 4 persistence
-//! surface (pages, uploads, later.json, etc.) is intentionally out of scope.
+//! written with Windows-safe temp-file flush + replace via `atomic_file`.
+//! The full Phase 4 persistence surface and Android conversation-format
+//! import are intentionally out of scope for Phase 3.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -10,6 +11,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::atomic_file::write_atomic;
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -155,54 +158,117 @@ fn preview_of(message: &ChatMessage) -> String {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|_| "Unable to create the Droid data directory.".to_string())?;
-    }
-    let temp = path.with_extension("tmp");
-    fs::write(&temp, bytes).map_err(|_| "Unable to write the Droid data file.".to_string())?;
-    if fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&temp, path)
-            .map_err(|_| "Unable to replace the Droid data file.".to_string())?;
-    }
-    Ok(())
+fn backup_file(path: &Path) -> bool {
+    let bad = path.with_extension("bad");
+    fs::copy(path, bad).is_ok()
 }
 
 pub struct Store {
     path: PathBuf,
     conversations: Vec<Conversation>,
+    writable: bool,
+    load_error: Option<String>,
 }
 
 impl Store {
     pub fn load(path: PathBuf) -> Self {
         let mut conversations = Vec::new();
+        let mut writable = true;
+        let mut load_error = None;
+        let mut recovered = false;
         if path.exists() {
-            if let Ok(text) = fs::read_to_string(&path) {
-                match serde_json::from_str::<Vec<Conversation>>(&text) {
-                    Ok(parsed) => conversations = parsed,
+            match fs::read_to_string(&path) {
+                Ok(text) => match serde_json::from_str::<Vec<Conversation>>(&text) {
+                    Ok(mut parsed) => {
+                        for conversation in &mut parsed {
+                            for message in &mut conversation.messages {
+                                if message.status == "streaming" {
+                                    message.status = "error".to_string();
+                                    message.error = Some("Interrupted".to_string());
+                                    recovered = true;
+                                }
+                            }
+                        }
+                        conversations = parsed;
+                    }
                     Err(_) => {
-                        let bad = path.with_extension("bad");
-                        let _ = fs::copy(&path, bad);
+                        if backup_file(&path) {
+                            conversations = Vec::new();
+                        } else {
+                            writable = false;
+                            load_error = Some(
+                                "Conversation store is unreadable and the .bad backup could not be created; the file was preserved read-only."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                },
+                Err(_) => {
+                    if backup_file(&path) {
+                        conversations = Vec::new();
+                    } else {
+                        writable = false;
+                        load_error = Some(
+                            "Conversation store could not be read and the .bad backup could not be created; the file was preserved read-only."
+                                .to_string(),
+                        );
                     }
                 }
             }
         }
-        Self {
+        let mut store = Self {
             path,
             conversations,
+            writable,
+            load_error,
+        };
+        if recovered && store.writable {
+            if let Err(error) = store.save() {
+                store.writable = false;
+                store.load_error = Some(format!(
+                    "Interrupted conversation recovery could not be saved: {error}"
+                ));
+            }
         }
+        store
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
+    }
+
+    pub fn is_writable(&self) -> bool {
+        self.writable
+    }
+
     pub fn save(&self) -> Result<(), String> {
+        if !self.writable {
+            return Err(self
+                .load_error
+                .clone()
+                .unwrap_or_else(|| "The conversation store is read-only.".to_string()));
+        }
         let bytes = serde_json::to_vec_pretty(&self.conversations)
             .map_err(|_| "Unable to serialize conversations.".to_string())?;
-        atomic_write(&self.path, &bytes)
+        write_atomic(&self.path, &bytes)
+    }
+
+    fn commit(&mut self, next: Vec<Conversation>) -> Result<(), String> {
+        if !self.writable {
+            return Err(self
+                .load_error
+                .clone()
+                .unwrap_or_else(|| "The conversation store is read-only.".to_string()));
+        }
+        let bytes = serde_json::to_vec_pretty(&next)
+            .map_err(|_| "Unable to serialize conversations.".to_string())?;
+        write_atomic(&self.path, &bytes)?;
+        self.conversations = next;
+        Ok(())
     }
 
     pub fn list_summaries(&self) -> Vec<ConversationSummary> {
@@ -250,8 +316,9 @@ impl Store {
             updated_at: timestamp,
             pinned: None,
         };
-        self.conversations.insert(0, conversation.clone());
-        self.save()?;
+        let mut next = self.conversations.clone();
+        next.insert(0, conversation.clone());
+        self.commit(next)?;
         Ok(conversation)
     }
 
@@ -259,30 +326,40 @@ impl Store {
         unique_id("conv")
     }
 
+    pub fn append_messages(
+        &mut self,
+        conversation_id: &str,
+        messages: &[ChatMessage],
+    ) -> Result<(), String> {
+        let mut next = self.conversations.clone();
+        let Some(conversation) = next.iter_mut().find(|item| item.id == conversation_id) else {
+            return Err("Conversation was not found.".to_string());
+        };
+        for message in messages {
+            if conversation.title == "New chat"
+                && message.role == "user"
+                && !message.text.trim().is_empty()
+            {
+                conversation.title = make_title(&message.text);
+            }
+            conversation.updated_at = message.created_at.clone();
+            conversation.messages.push(message.clone());
+        }
+        self.commit(next)
+    }
+
     pub fn append_message(
         &mut self,
         conversation_id: &str,
         message: ChatMessage,
     ) -> Result<(), String> {
-        let Some(conversation) = self
-            .conversations
-            .iter_mut()
-            .find(|item| item.id == conversation_id)
-        else {
-            return Err("Conversation was not found.".to_string());
-        };
-        if conversation.title == "New chat"
-            && message.role == "user"
-            && !message.text.trim().is_empty()
-        {
-            conversation.title = make_title(&message.text);
-        }
-        conversation.updated_at = message.created_at.clone();
-        conversation.messages.push(message);
-        self.save()
+        self.append_messages(conversation_id, &[message])
     }
 
     pub fn update_message(&mut self, conversation_id: &str, message: ChatMessage) {
+        if !self.writable {
+            return;
+        }
         let Some(conversation) = self
             .conversations
             .iter_mut()
@@ -353,19 +430,66 @@ pub fn derive_session_id(conversation_id: &str) -> String {
 pub struct SessionStore {
     path: PathBuf,
     map: HashMap<String, String>,
+    writable: bool,
+    load_error: Option<String>,
 }
 
 impl SessionStore {
     pub fn load(path: PathBuf) -> Self {
-        let map = fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<HashMap<String, String>>(&text).ok())
-            .unwrap_or_default();
-        Self { path, map }
+        let mut map = HashMap::new();
+        let mut writable = true;
+        let mut load_error = None;
+        if path.exists() {
+            match fs::read_to_string(&path) {
+                Ok(text) => match serde_json::from_str::<HashMap<String, String>>(&text) {
+                    Ok(parsed) => map = parsed,
+                    Err(_) => {
+                        if !backup_file(&path) {
+                            writable = false;
+                            load_error = Some(
+                                "Pi session mapping is unreadable and the .bad backup could not be created; the file was preserved read-only."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                },
+                Err(_) => {
+                    if !backup_file(&path) {
+                        writable = false;
+                        load_error = Some(
+                            "Pi session mapping could not be read and the .bad backup could not be created; the file was preserved read-only."
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        Self {
+            path,
+            map,
+            writable,
+            load_error,
+        }
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     pub fn get(&self, conversation_id: &str) -> Option<String> {
         self.map.get(conversation_id).cloned()
+    }
+
+    fn persist(&self, map: &HashMap<String, String>) -> Result<(), String> {
+        if !self.writable {
+            return Err(self
+                .load_error
+                .clone()
+                .unwrap_or_else(|| "Pi session mapping is read-only.".to_string()));
+        }
+        let bytes = serde_json::to_vec_pretty(map)
+            .map_err(|_| "Unable to serialize Pi session mappings.".to_string())?;
+        write_atomic(&self.path, &bytes)
     }
 
     pub fn get_or_create(&mut self, conversation_id: &str) -> Result<String, String> {
@@ -374,9 +498,10 @@ impl SessionStore {
             _ => {}
         }
         let session_id = derive_session_id(conversation_id);
-        self.map
-            .insert(conversation_id.to_string(), session_id.clone());
-        self.save()?;
+        let mut next = self.map.clone();
+        next.insert(conversation_id.to_string(), session_id.clone());
+        self.persist(&next)?;
+        self.map = next;
         Ok(session_id)
     }
 
@@ -384,18 +509,14 @@ impl SessionStore {
         if !valid_session_id(session_id) {
             return Err("Pi returned an invalid session identifier.".to_string());
         }
-        if self.map.get(conversation_id).map(String::as_str) != Some(session_id) {
-            self.map
-                .insert(conversation_id.to_string(), session_id.to_string());
-            self.save()?;
+        if self.map.get(conversation_id).map(String::as_str) == Some(session_id) {
+            return Ok(());
         }
+        let mut next = self.map.clone();
+        next.insert(conversation_id.to_string(), session_id.to_string());
+        self.persist(&next)?;
+        self.map = next;
         Ok(())
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(&self.map)
-            .map_err(|_| "Unable to serialize Pi session mappings.".to_string())?;
-        atomic_write(&self.path, &bytes)
     }
 }
 
@@ -412,6 +533,19 @@ mod tests {
                 .map(|duration| duration.as_nanos())
                 .unwrap_or_default()
         ))
+    }
+
+    fn sample_message(id: &str, text: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.to_string(),
+            conversation_id: "conv".to_string(),
+            role: "assistant".to_string(),
+            text: text.to_string(),
+            created_at: now_iso(),
+            status: "streaming".to_string(),
+            attachments: None,
+            error: None,
+        }
     }
 
     #[test]
@@ -457,7 +591,46 @@ mod tests {
     }
 
     #[test]
-    fn session_ids_are_stable_valid_and_persisted() {
+    fn startup_recovers_interrupted_streaming_messages() {
+        let root = temp_dir("recover");
+        let path = root.join("data").join("conversations.json");
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        let conversation = Conversation {
+            id: "conv".to_string(),
+            title: "Chat".to_string(),
+            messages: vec![sample_message("a1", "partial")],
+            created_at: now_iso(),
+            updated_at: now_iso(),
+            pinned: None,
+        };
+        fs::write(&path, serde_json::to_vec(&vec![conversation]).expect("json")).expect("write");
+        let store = Store::load(path.clone());
+        let recovered = store.get("conv").expect("conversation");
+        assert_eq!(recovered.messages[0].status, "error");
+        assert_eq!(recovered.messages[0].error.as_deref(), Some("Interrupted"));
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("\"streaming\""));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_store_with_failed_backup_stays_read_only_and_preserved() {
+        let root = temp_dir("corrupt");
+        let path = root.join("store.json");
+        fs::create_dir_all(&root).expect("dir");
+        fs::write(&path, b"not-json").expect("write");
+        // A .bad path that is a directory must make the backup copy fail.
+        fs::create_dir_all(path.with_extension("bad")).expect("bad dir");
+        let mut store = Store::load(path.clone());
+        assert!(store.load_error().is_some());
+        assert!(!store.is_writable());
+        assert!(store.create(Store::new_conversation_id()).is_err());
+        assert_eq!(fs::read(&path).expect("preserved"), b"not-json");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn session_ids_are_stable_valid_and_persisted_only_after_write() {
         let derived = derive_session_id("conv-123");
         assert!(valid_session_id(&derived));
         assert_eq!(derived, derive_session_id("conv-123"));
@@ -466,8 +639,16 @@ mod tests {
         let mut sessions = SessionStore::load(path.clone());
         let first = sessions.get_or_create("conv-123").expect("create");
         assert_eq!(first, derived);
-        let mut reloaded = SessionStore::load(path);
+        let mut reloaded = SessionStore::load(path.clone());
         assert_eq!(reloaded.get_or_create("conv-123").expect("reload"), first);
+        // A failed write must not modify the in-memory map.
+        let blocker = root.join("sessions.json.tmp-blocked");
+        let _ = blocker;
+        fs::remove_file(&path).expect("remove");
+        fs::create_dir_all(&path).expect("make path a directory so replace fails");
+        let mut failing = SessionStore::load(path);
+        assert!(failing.set("conv-123", "valid-session-id").is_err());
+        assert_eq!(failing.get("conv-123"), None);
         let _ = fs::remove_dir_all(root);
     }
 }

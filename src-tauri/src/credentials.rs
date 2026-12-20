@@ -122,27 +122,12 @@ mod windows_dpapi {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|_| "Unable to create the credential directory.".to_string())?;
-    }
-    let temp = path.with_extension("tmp");
-    fs::write(&temp, bytes).map_err(|_| "Unable to write the credential file.".to_string())?;
-    if fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&temp, path)
-            .map_err(|_| "Unable to replace the credential file.".to_string())?;
-    }
-    Ok(())
-}
-
 /// Encrypts and stores a secret at `path` using current-user Windows DPAPI.
 pub fn save_secret(path: &Path, secret: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let encrypted = windows_dpapi::protect(secret.as_bytes())?;
-        write_atomic(path, &encrypted)
+        crate::atomic_file::write_atomic(path, &encrypted)
     }
     #[cfg(not(target_os = "windows"))]
     {

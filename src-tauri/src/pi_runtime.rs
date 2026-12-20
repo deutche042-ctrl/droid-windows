@@ -7,19 +7,21 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::VecDeque;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::logging;
-use crate::provider::{self, ProviderConfig, ProviderModel, ProviderStore, ProviderView};
+use crate::process_tree::ProcessTree;
+use crate::provider::{
+    self, ProviderConfig, ProviderModel, ProviderRecord, ProviderStore, ProviderView,
+};
 use crate::store::{
     self, ChatMessage, Conversation, ConversationSummary, SendMessageInput, SendMessageResponse,
     SessionStore, Store,
@@ -28,6 +30,8 @@ use crate::store::{
 const MAX_MESSAGE_CHARS: usize = 200_000;
 const MAX_ATTACHMENTS: usize = 10;
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
+const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
+const STDERR_LAST_MAX_CHARS: usize = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,8 +129,10 @@ struct ActiveRun {
     conversation_id: String,
     child: Child,
     stdin: ChildStdin,
+    tree: ProcessTree,
     cancelled: Arc<AtomicBool>,
     control: Arc<(Mutex<bool>, Condvar)>,
+    run_dir: PathBuf,
 }
 
 struct Inner {
@@ -135,7 +141,8 @@ struct Inner {
     store: Store,
     sessions: SessionStore,
     provider_store: ProviderStore,
-    provider: Option<ProviderConfig>,
+    provider: Option<ProviderRecord>,
+    load_errors: Vec<String>,
     active: Option<ActiveRun>,
     app_handle: Option<AppHandle>,
 }
@@ -147,14 +154,20 @@ pub struct PiRuntime {
 
 fn compute_status(
     paths: &RuntimePaths,
-    provider: Option<&ProviderConfig>,
+    provider: Option<&ProviderRecord>,
     has_key: bool,
 ) -> RuntimeStatus {
     let node_available = paths.node_exe.is_file();
     let pi_available = paths.pi_cli.is_file();
     let adapter_available = paths.adapter_js.is_file() && paths.provider_js.is_file();
     let provider_configured = provider
-        .map(|config| provider::validate_provider(config, has_key).is_ok())
+        .map(|record| {
+            let origin_ok = !has_key
+                || provider::normalize_origin(&record.config.base_url)
+                    .map(|origin| record.credential_origin.as_deref() == Some(origin.as_str()))
+                    .unwrap_or(false);
+            origin_ok && provider::validate_provider(&record.config, has_key).is_ok()
+        })
         .unwrap_or(false);
     let pi_version = paths.pi_version();
     let state = if node_available && pi_available && adapter_available {
@@ -180,6 +193,29 @@ fn compute_status(
         provider_configured,
         pi_version,
     }
+}
+
+fn compute_inner_status(inner: &Inner) -> RuntimeStatus {
+    let has_key = inner
+        .provider
+        .as_ref()
+        .map(|record| inner.provider_store.has_credential(record))
+        .unwrap_or(false);
+    let mut status = compute_status(&inner.paths, inner.provider.as_ref(), has_key);
+    let mut errors = inner.load_errors.clone();
+    if let Some(error) = inner.store.load_error() {
+        errors.push(error.to_string());
+    }
+    if let Some(error) = inner.sessions.load_error() {
+        errors.push(error.to_string());
+    }
+    if !errors.is_empty() {
+        if status.state == "ready" {
+            status.state = "degraded".to_string();
+        }
+        status.message = format!("{} {}", status.message, errors.join(" "));
+    }
+    status
 }
 
 fn hide_console(command: &mut Command) {
@@ -254,6 +290,82 @@ fn sanitize_dir_component(value: &str) -> String {
     }
 }
 
+fn cap_chars(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        value.to_string()
+    } else {
+        value.chars().take(max).collect()
+    }
+}
+
+fn wait_child_with_timeout(
+    mut child: Child,
+    tree: &ProcessTree,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_thread = thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stdout {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stderr {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        buffer
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = stdout_thread.join().unwrap_or_default();
+                let stderr = stderr_thread.join().unwrap_or_default();
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    tree.terminate();
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err("The provider helper timed out.".to_string());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                tree.terminate();
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err("The provider helper did not complete.".to_string());
+            }
+        }
+    }
+}
+
+/// Runs the same runtime readiness check used by the host, resolving the
+/// `pi-runtime` resource directory next to the installed executable.
+pub fn runtime_check_from_installed() -> RuntimeStatus {
+    let resources_root = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("pi-runtime");
+    let paths = RuntimePaths::new(&resources_root, &local_data_root());
+    compute_status(&paths, None, false)
+}
+
 impl PiRuntime {
     pub fn initialize(app: &tauri::App) -> Self {
         let resource_root = app
@@ -266,24 +378,67 @@ impl PiRuntime {
     }
 
     pub fn from_paths(paths: RuntimePaths, app_handle: Option<AppHandle>) -> Self {
-        let _ = paths.ensure_directories();
+        let mut load_errors = Vec::new();
+        if let Err(error) = paths.ensure_directories() {
+            load_errors.push(error);
+        } else if let Ok(entries) = fs::read_dir(&paths.runs_dir) {
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    if let Err(error) = fs::remove_dir_all(&path) {
+                        logging::log_event(
+                            "warn",
+                            "pi.stale_run_cleanup_failed",
+                            &format!("path={} error={error}", path.display()),
+                        );
+                    }
+                }
+            }
+        }
         let provider_store =
             ProviderStore::new(paths.provider_config.clone(), paths.provider_secret.clone());
-        let provider = provider_store.load_config();
-        let has_key = provider_store.has_key();
-        let status = compute_status(&paths, provider.as_ref(), has_key);
+        let provider = match provider_store.load_record() {
+            Ok(record) => record,
+            Err(error) => {
+                load_errors.push(error);
+                None
+            }
+        };
+        if let Some(record) = &provider {
+            if record.credential_file.is_some() {
+                match provider_store.load_credential(record) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => load_errors.push(
+                        "The saved provider credential is missing; enter the API key again."
+                            .to_string(),
+                    ),
+                    Err(error) => load_errors.push(error),
+                }
+            }
+        }
         let store = Store::load(paths.conversations_file.clone());
         let sessions = SessionStore::load(paths.sessions_file.clone());
-        let inner = Inner {
+        let mut inner = Inner {
             paths,
-            status,
+            status: RuntimeStatus {
+                state: "unavailable".to_string(),
+                message: String::new(),
+                node_available: false,
+                pi_available: false,
+                adapter_available: false,
+                provider_configured: false,
+                pi_version: None,
+            },
             store,
             sessions,
             provider_store,
             provider,
+            load_errors,
             active: None,
             app_handle,
         };
+        let status = compute_inner_status(&inner);
+        inner.status = status;
         Self {
             inner: Arc::new(Mutex::new(inner)),
         }
@@ -318,8 +473,10 @@ impl PiRuntime {
 
     pub fn provider_view(&self) -> ProviderView {
         let inner = self.lock();
-        let config = inner.provider.clone().unwrap_or_default();
-        inner.provider_store.view(&config)
+        match inner.provider.as_ref() {
+            Some(record) => inner.provider_store.view(record),
+            None => ProviderView::from((&ProviderConfig::default(), false)),
+        }
     }
 
     pub fn save_provider(
@@ -327,42 +484,50 @@ impl PiRuntime {
         config: ProviderConfig,
         api_key: Option<String>,
     ) -> Result<ProviderView, String> {
-        let existing_key = self.lock().provider_store.has_key();
-        let has_key = match api_key.as_deref() {
-            Some(value) => !value.trim().is_empty(),
-            None => existing_key,
-        };
-        provider::validate_provider(&config, has_key)?;
         let mut inner = self.lock();
-        inner.provider_store.save_config(&config)?;
-        if let Some(value) = api_key {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                inner.provider_store.delete_key()?;
-            } else {
-                inner.provider_store.save_key(trimmed)?;
-            }
-        }
-        inner.provider = Some(config.clone());
-        let has_key_now = inner.provider_store.has_key();
-        inner.status = compute_status(&inner.paths, Some(&config), has_key_now);
-        let view = inner.provider_store.view(&config);
+        let record = inner.provider_store.commit(config, api_key)?;
+        let view = inner.provider_store.view(&record);
+        inner.provider = Some(record);
+        let status = compute_inner_status(&inner);
+        inner.status = status;
         logging::log_event("info", "provider.saved", "Provider configuration updated");
         Ok(view)
     }
 
-    fn resolve_provider_key(&self, supplied: Option<String>) -> Result<Option<String>, String> {
-        match supplied {
-            Some(value) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(trimmed.to_string()))
-                }
-            }
-            None => self.lock().provider_store.load_key(),
+    fn resolve_provider_key(
+        &self,
+        base_url: &str,
+        supplied: Option<String>,
+    ) -> Result<Option<String>, String> {
+        if let Some(value) = supplied {
+            let trimmed = value.trim();
+            return Ok(if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            });
         }
+        let origin = provider::normalize_origin(base_url)
+            .ok_or_else(|| "Provider base URL is not a valid URL.".to_string())?;
+        let inner = self.lock();
+        let Some(record) = inner.provider.as_ref() else {
+            return Ok(None);
+        };
+        if record.credential_file.is_none() {
+            return Ok(None);
+        }
+        if record.credential_origin.as_deref() != Some(origin.as_str()) {
+            return Err(
+                "The saved API key is bound to a different provider origin; enter a new API key for this origin."
+                    .to_string(),
+            );
+        }
+        if !inner.provider_store.has_credential(record) {
+            return Err(
+                "The saved provider credential is missing; enter the API key again.".to_string(),
+            );
+        }
+        inner.provider_store.load_credential(record)
     }
 
     fn provider_helper(
@@ -393,15 +558,24 @@ impl PiRuntime {
             command.env("DROID_PROVIDER_API_KEY", key);
         }
         hide_console(&mut command);
+        let tree = ProcessTree::create()?;
         let mut child = command
             .spawn()
             .map_err(|_| "Could not start the provider helper.".to_string())?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(payload.to_string().as_bytes());
+        if let Err(error) = tree.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|_| "The provider helper did not complete.".to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if stdin.write_all(payload.to_string().as_bytes()).is_err() {
+                tree.terminate();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Could not send the provider request.".to_string());
+            }
+        }
+        let output = wait_child_with_timeout(child, &tree, HELPER_TIMEOUT)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout
             .lines()
@@ -426,7 +600,7 @@ impl PiRuntime {
         base_url: &str,
         api_key: Option<String>,
     ) -> Result<Vec<ProviderModel>, String> {
-        let key = self.resolve_provider_key(api_key)?;
+        let key = self.resolve_provider_key(base_url, api_key)?;
         let has_key = key
             .as_deref()
             .map(|value| !value.is_empty())
@@ -452,7 +626,7 @@ impl PiRuntime {
         config: &ProviderConfig,
         api_key: Option<String>,
     ) -> Result<String, String> {
-        let key = self.resolve_provider_key(api_key)?;
+        let key = self.resolve_provider_key(&config.base_url, api_key)?;
         let has_key = key
             .as_deref()
             .map(|value| !value.is_empty())
@@ -473,13 +647,12 @@ impl PiRuntime {
         Ok(message.to_string())
     }
 
-    fn update_assistant(
+    fn update_assistant_streaming(
         &self,
         run_id: &str,
         conversation_id: &str,
         assistant_id: &str,
         update: impl FnOnce(&mut ChatMessage),
-        persist: bool,
     ) -> Option<ChatMessage> {
         let mut inner = self.lock();
         let conversation = inner.store.get(conversation_id)?;
@@ -489,15 +662,41 @@ impl PiRuntime {
             .find(|item| item.id == assistant_id)?;
         update(&mut message);
         inner.store.update_message(conversation_id, message.clone());
-        if persist {
-            if let Err(error) = inner.store.save() {
-                logging::log_event("error", "store.save_failed", &error);
-            }
-        }
         let handle = inner.app_handle.clone();
         drop(inner);
         emit_payload(&handle, message_event(run_id, conversation_id, &message));
         Some(message)
+    }
+
+    fn finalize_early_error(
+        &self,
+        run_id: &str,
+        conversation_id: &str,
+        assistant_id: &str,
+        error: &str,
+    ) {
+        let mut inner = self.lock();
+        let Some(conversation) = inner.store.get(conversation_id) else {
+            return;
+        };
+        let Some(mut message) = conversation
+            .messages
+            .into_iter()
+            .find(|item| item.id == assistant_id)
+        else {
+            return;
+        };
+        message.status = "error".to_string();
+        message.error = Some(error.to_string());
+        inner.store.update_message(conversation_id, message.clone());
+        if let Err(save_error) = inner.store.save() {
+            logging::log_event("error", "store.save_failed", &save_error);
+            message.error = Some(format!("{error} (Unable to save the conversation: {save_error})"));
+            inner.store.update_message(conversation_id, message.clone());
+        }
+        let handle = inner.app_handle.clone();
+        drop(inner);
+        emit_payload(&handle, message_event(run_id, conversation_id, &message));
     }
 
     pub fn send_message(&self, input: SendMessageInput) -> Result<SendMessageResponse, String> {
@@ -522,20 +721,39 @@ impl PiRuntime {
                 inner.status.message
             ));
         }
-        let Some(config) = inner.provider.clone() else {
+        let Some(record) = inner.provider.clone() else {
             return Err(
                 "Set up a provider in Provider settings before sending a message.".to_string(),
             );
         };
-        let api_key = inner.provider_store.load_key()?;
+        let config = record.config.clone();
+        let api_key = inner.provider_store.load_credential(&record)?;
         let has_key = api_key
             .as_deref()
             .map(|value| !value.is_empty())
             .unwrap_or(false);
         provider::validate_provider(&config, has_key)?;
+        if has_key {
+            let origin = provider::normalize_origin(&config.base_url)
+                .ok_or_else(|| "Provider base URL is not a valid URL.".to_string())?;
+            if record.credential_origin.as_deref() != Some(origin.as_str()) {
+                return Err(
+                    "The saved API key is bound to a different provider origin; enter a new API key."
+                        .to_string(),
+                );
+            }
+        }
         if !inner.store.conversation_exists(&input.conversation_id) {
             return Err("Conversation was not found.".to_string());
         }
+        if !inner.store.is_writable() {
+            return Err(inner
+                .store
+                .load_error()
+                .unwrap_or("The conversation store is read-only.")
+                .to_string());
+        }
+        let session_id = inner.sessions.get_or_create(&input.conversation_id)?;
 
         let run_id = store::new_run_id();
         let user_message_id = store::new_message_id("user");
@@ -554,9 +772,6 @@ impl PiRuntime {
             },
             error: None,
         };
-        inner
-            .store
-            .append_message(&input.conversation_id, user_message)?;
         let assistant_message = ChatMessage {
             id: assistant_message_id.clone(),
             conversation_id: input.conversation_id.clone(),
@@ -567,10 +782,10 @@ impl PiRuntime {
             attachments: None,
             error: None,
         };
-        inner
-            .store
-            .append_message(&input.conversation_id, assistant_message)?;
-        let session_id = inner.sessions.get_or_create(&input.conversation_id)?;
+        inner.store.append_messages(
+            &input.conversation_id,
+            &[user_message, assistant_message],
+        )?;
 
         let run_dir = inner
             .paths
@@ -602,6 +817,8 @@ impl PiRuntime {
         })();
         if let Err(error) = setup_result {
             let _ = fs::remove_dir_all(&run_dir);
+            drop(inner);
+            self.finalize_early_error(&run_id, &input.conversation_id, &assistant_message_id, &error);
             return Err(error);
         }
 
@@ -642,34 +859,77 @@ impl PiRuntime {
             command.env("PATH", paths);
         }
         hide_console(&mut command);
+        let tree = match ProcessTree::create() {
+            Ok(tree) => tree,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&run_dir);
+                drop(inner);
+                self.finalize_early_error(
+                    &run_id,
+                    &input.conversation_id,
+                    &assistant_message_id,
+                    &error,
+                );
+                return Err(error);
+            }
+        };
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(_) => {
                 let _ = fs::remove_dir_all(&run_dir);
                 let error = "Could not start the Pi runtime adapter.".to_string();
                 drop(inner);
-                let _ = self.update_assistant(
+                self.finalize_early_error(
                     &run_id,
                     &input.conversation_id,
                     &assistant_message_id,
-                    |message| {
-                        message.status = "error".to_string();
-                        message.error = Some(error.clone());
-                    },
-                    true,
+                    &error,
                 );
                 return Err(error);
             }
         };
-        let Some(mut stdin) = child.stdin.take() else {
+        if let Err(error) = tree.assign(&child) {
             let _ = child.kill();
+            let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
-            return Err("Could not open the Pi runtime prompt channel.".to_string());
+            drop(inner);
+            self.finalize_early_error(
+                &run_id,
+                &input.conversation_id,
+                &assistant_message_id,
+                &error,
+            );
+            return Err(error);
+        }
+        let Some(stdin) = child.stdin.take() else {
+            tree.terminate();
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&run_dir);
+            let error = "Could not open the Pi runtime prompt channel.".to_string();
+            drop(inner);
+            self.finalize_early_error(
+                &run_id,
+                &input.conversation_id,
+                &assistant_message_id,
+                &error,
+            );
+            return Err(error);
         };
         let Some(stdout) = child.stdout.take() else {
+            tree.terminate();
             let _ = child.kill();
+            let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
-            return Err("Could not open the Pi runtime output channel.".to_string());
+            let error = "Could not open the Pi runtime output channel.".to_string();
+            drop(inner);
+            self.finalize_early_error(
+                &run_id,
+                &input.conversation_id,
+                &assistant_message_id,
+                &error,
+            );
+            return Err(error);
         };
         let stderr = child.stderr.take();
         let attachment_note = if input.attachments.is_empty() {
@@ -686,29 +946,38 @@ impl PiRuntime {
             "type": "prompt",
             "message": format!("{text}{attachment_note}"),
         });
+        let mut stdin = stdin;
         if writeln!(stdin, "{prompt_line}").is_err() || stdin.flush().is_err() {
+            tree.terminate();
             let _ = child.kill();
+            let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
-            return Err("Could not send the prompt to the Pi runtime.".to_string());
+            let error = "Could not send the prompt to the Pi runtime.".to_string();
+            drop(inner);
+            self.finalize_early_error(
+                &run_id,
+                &input.conversation_id,
+                &assistant_message_id,
+                &error,
+            );
+            return Err(error);
         }
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let control = Arc::new((Mutex::new(false), Condvar::new()));
-        let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let stderr_tail: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         if let Some(stderr) = stderr {
             let tail = stderr_tail.clone();
             thread::spawn(move || {
                 let reader = BufReader::new(stderr);
                 for line in reader.lines().map_while(Result::ok) {
-                    let trimmed = line.trim().to_string();
+                    let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
-                    if let Ok(mut queue) = tail.lock() {
-                        if queue.len() >= 20 {
-                            queue.pop_front();
-                        }
-                        queue.push_back(trimmed);
+                    let capped = cap_chars(trimmed, STDERR_LAST_MAX_CHARS);
+                    if let Ok(mut last) = tail.lock() {
+                        *last = Some(capped);
                     }
                 }
             });
@@ -719,8 +988,10 @@ impl PiRuntime {
             conversation_id: input.conversation_id.clone(),
             child,
             stdin,
+            tree,
             cancelled: cancelled.clone(),
             control: control.clone(),
+            run_dir: run_dir.clone(),
         });
         let handle = inner.app_handle.clone();
         drop(inner);
@@ -729,7 +1000,7 @@ impl PiRuntime {
         let conversation_id = input.conversation_id.clone();
         let run_id_for_thread = run_id.clone();
         let assistant_for_thread = assistant_message_id.clone();
-        let run_dir_for_thread = run_dir.clone();
+        let run_dir_for_thread = run_dir;
         thread::spawn(move || {
             runtime.read_turn(
                 run_id_for_thread,
@@ -758,8 +1029,8 @@ impl PiRuntime {
         run_id: String,
         conversation_id: String,
         assistant_message_id: String,
-        stdout: std::process::ChildStdout,
-        stderr_tail: Arc<Mutex<VecDeque<String>>>,
+        stdout: ChildStdout,
+        stderr_tail: Arc<Mutex<Option<String>>>,
         cancelled: Arc<AtomicBool>,
         control: Arc<(Mutex<bool>, Condvar)>,
         run_dir: PathBuf,
@@ -785,13 +1056,16 @@ impl PiRuntime {
                         let mut inner = self.lock();
                         if let Err(error) = inner.sessions.set(&conversation_id, session_id) {
                             logging::log_event("warn", "pi.session_map_failed", &error);
+                            final_error.get_or_insert_with(|| {
+                                format!("Unable to save the Pi session mapping: {error}")
+                            });
                         }
                     }
                 }
                 "assistant_text" => {
                     if let Some(text) = event.get("text").and_then(Value::as_str) {
                         assistant_text = text.to_string();
-                        let _ = self.update_assistant(
+                        self.update_assistant_streaming(
                             &run_id,
                             &conversation_id,
                             &assistant_message_id,
@@ -799,7 +1073,6 @@ impl PiRuntime {
                                 message.text = assistant_text.clone();
                                 message.status = "streaming".to_string();
                             },
-                            false,
                         );
                     }
                 }
@@ -838,7 +1111,12 @@ impl PiRuntime {
                         .unwrap_or(false);
                     if let Some(session_id) = event.get("sessionId").and_then(Value::as_str) {
                         let mut inner = self.lock();
-                        let _ = inner.sessions.set(&conversation_id, session_id);
+                        if let Err(error) = inner.sessions.set(&conversation_id, session_id) {
+                            logging::log_event("warn", "pi.session_map_failed", &error);
+                            final_error.get_or_insert_with(|| {
+                                format!("Unable to save the Pi session mapping: {error}")
+                            });
+                        }
                     }
                     if !done_ok {
                         if let Some(error) = event.get("error").and_then(Value::as_str) {
@@ -851,11 +1129,8 @@ impl PiRuntime {
         }
 
         let was_cancelled = cancelled.load(Ordering::SeqCst) || cancelled_by_event;
-        let stderr_last = stderr_tail
-            .lock()
-            .ok()
-            .and_then(|queue| queue.back().cloned());
-        let (status, error_message) = if was_cancelled {
+        let stderr_last = stderr_tail.lock().ok().and_then(|value| value.clone());
+        let (mut status, mut error_message) = if was_cancelled {
             ("stopped", None)
         } else if let Some(error) = final_error {
             ("error", Some(error))
@@ -870,6 +1145,7 @@ impl PiRuntime {
         };
 
         let mut inner = self.lock();
+        let mut final_message: Option<ChatMessage> = None;
         if let Some(conversation) = inner.store.get(&conversation_id) {
             if let Some(mut message) = conversation
                 .messages
@@ -879,11 +1155,18 @@ impl PiRuntime {
                 message.text = assistant_text.clone();
                 message.status = status.to_string();
                 message.error = error_message.clone();
-                inner.store.update_message(&conversation_id, message);
+                inner.store.update_message(&conversation_id, message.clone());
+                if let Err(error) = inner.store.save() {
+                    logging::log_event("error", "store.save_failed", &error);
+                    let save_message = format!("Unable to save the conversation: {error}");
+                    status = "error";
+                    error_message = Some(save_message.clone());
+                    message.status = "error".to_string();
+                    message.error = Some(save_message);
+                    inner.store.update_message(&conversation_id, message.clone());
+                }
+                final_message = Some(message);
             }
-        }
-        if let Err(error) = inner.store.save() {
-            logging::log_event("error", "store.save_failed", &error);
         }
         if inner
             .active
@@ -891,19 +1174,20 @@ impl PiRuntime {
             .map(|active| active.run_id == run_id)
             .unwrap_or(false)
         {
-            inner.active = None;
+            if let Some(mut active) = inner.active.take() {
+                active.tree.terminate();
+                let _ = active.child.kill();
+                let _ = active.child.wait();
+            }
         }
         drop(inner);
         let _ = fs::remove_dir_all(&run_dir);
 
-        if let Some(conversation) = self.lock().store.get(&conversation_id) {
-            if let Some(message) = conversation
-                .messages
-                .into_iter()
-                .find(|message| message.id == assistant_message_id)
-            {
-                emit_payload(&handle, message_event(&run_id, &conversation_id, &message));
-            }
+        if let Some(message) = &final_message {
+            emit_payload(
+                &handle,
+                message_event(&run_id, &conversation_id, message),
+            );
         }
         if let Some(error) = &error_message {
             emit_payload(&handle, error_event(&run_id, &conversation_id, error));
@@ -955,7 +1239,9 @@ impl PiRuntime {
             let mut inner = self.lock();
             if let Some(active) = inner.active.as_mut() {
                 if active.run_id == run_id {
+                    active.tree.terminate();
                     let _ = active.child.kill();
+                    let _ = active.child.wait();
                 }
             }
             return Err("The Pi runtime did not confirm cancellation in time.".to_string());
@@ -964,12 +1250,32 @@ impl PiRuntime {
     }
 
     pub fn shutdown_all(&self) {
-        let mut inner = self.lock();
-        if let Some(mut active) = inner.active.take() {
-            active.cancelled.store(true, Ordering::SeqCst);
-            let _ = active.stdin.write_all(b"{\"type\":\"cancel\"}\n");
-            let _ = active.stdin.flush();
-            let _ = active.child.kill();
+        let mut cleanup: Option<(Arc<(Mutex<bool>, Condvar)>, PathBuf)> = None;
+        {
+            let mut inner = self.lock();
+            if let Some(mut active) = inner.active.take() {
+                active.cancelled.store(true, Ordering::SeqCst);
+                let _ = active.stdin.write_all(b"{\"type\":\"cancel\"}\n");
+                let _ = active.stdin.flush();
+                active.tree.terminate();
+                let _ = active.child.kill();
+                let _ = active.child.wait();
+                cleanup = Some((active.control.clone(), active.run_dir.clone()));
+            }
+        }
+        if let Some((control, run_dir)) = cleanup {
+            let (done_lock, done_cvar) = &*control;
+            let guard = done_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (guard, _) = done_cvar
+                .wait_timeout_while(guard, CANCEL_WAIT, |done| !*done)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let finished = *guard;
+            drop(guard);
+            if !finished {
+                let _ = fs::remove_dir_all(run_dir);
+            }
         }
     }
 }
@@ -990,6 +1296,25 @@ mod tests {
         ))
     }
 
+    fn stage_resources(resources: &Path) {
+        fs::create_dir_all(resources.join("node")).expect("node dir");
+        fs::create_dir_all(resources.join("adapter")).expect("adapter dir");
+        let pi_dir = resources
+            .join("node_modules")
+            .join("@earendil-works")
+            .join("pi-coding-agent");
+        fs::create_dir_all(pi_dir.join("dist").join("bundle")).expect("pi dir");
+        fs::write(resources.join("node").join("node.exe"), b"stub").expect("node");
+        fs::write(
+            pi_dir.join("dist").join("bundle").join("cli.js"),
+            b"stub",
+        )
+        .expect("cli");
+        fs::write(pi_dir.join("package.json"), r#"{"version":"1.10.0"}"#).expect("package");
+        fs::write(resources.join("adapter").join("adapter.js"), b"stub").expect("adapter");
+        fs::write(resources.join("adapter").join("provider.js"), b"stub").expect("provider");
+    }
+
     #[test]
     fn unavailable_status_when_resources_are_missing() {
         let root = temp_root("unavailable");
@@ -1007,40 +1332,7 @@ mod tests {
     fn runtime_reports_ready_when_staged_files_exist() {
         let root = temp_root("ready");
         let resources = root.join("resources");
-        fs::create_dir_all(resources.join("node")).expect("node dir");
-        fs::create_dir_all(resources.join("adapter")).expect("adapter dir");
-        fs::create_dir_all(
-            resources
-                .join("node_modules")
-                .join("@earendil-works")
-                .join("pi-coding-agent")
-                .join("dist")
-                .join("bundle"),
-        )
-        .expect("pi dir");
-        fs::write(resources.join("node").join("node.exe"), b"stub").expect("node");
-        fs::write(
-            resources
-                .join("node_modules")
-                .join("@earendil-works")
-                .join("pi-coding-agent")
-                .join("dist")
-                .join("bundle")
-                .join("cli.js"),
-            b"stub",
-        )
-        .expect("cli");
-        fs::write(
-            resources
-                .join("node_modules")
-                .join("@earendil-works")
-                .join("pi-coding-agent")
-                .join("package.json"),
-            r#"{"version":"1.10.0"}"#,
-        )
-        .expect("package");
-        fs::write(resources.join("adapter").join("adapter.js"), b"stub").expect("adapter");
-        fs::write(resources.join("adapter").join("provider.js"), b"stub").expect("provider");
+        stage_resources(&resources);
         let paths = RuntimePaths::new(&resources, &root.join("local"));
         let runtime = PiRuntime::from_paths(paths, None);
         let status = runtime.status();
@@ -1068,7 +1360,9 @@ mod tests {
     #[test]
     fn provider_save_validates_and_returns_view() {
         let root = temp_root("provider-save");
-        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let resources = root.join("resources");
+        stage_resources(&resources);
+        let paths = RuntimePaths::new(&resources, &root.join("local"));
         let runtime = PiRuntime::from_paths(paths, None);
         let config = ProviderConfig {
             name: "Example".to_string(),
@@ -1089,6 +1383,41 @@ mod tests {
         assert_eq!(view.model, "model-1");
         assert!(!view.has_api_key);
         assert!(runtime.status().provider_configured);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn startup_removes_stale_run_directories() {
+        let root = temp_root("stale-runs");
+        let resources = root.join("resources");
+        stage_resources(&resources);
+        let local = root.join("local");
+        let stale = local.join("Droid").join("agent").join("pi").join("runs").join("stale-run");
+        fs::create_dir_all(&stale).expect("stale");
+        fs::write(stale.join("models.json"), b"{}").expect("file");
+        let paths = RuntimePaths::new(&resources, &local);
+        let runtime = PiRuntime::from_paths(paths, None);
+        assert_eq!(runtime.status().state, "ready");
+        assert!(!stale.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn corrupt_runtime_data_degrades_status() {
+        let root = temp_root("degraded");
+        let resources = root.join("resources");
+        stage_resources(&resources);
+        let local = root.join("local");
+        let data = local.join("Droid").join("data");
+        fs::create_dir_all(&data).expect("data");
+        fs::write(data.join("conversations.json"), b"not-json").expect("corrupt");
+        // A .bad directory makes the backup fail, leaving the store read-only.
+        fs::create_dir_all(data.join("conversations.bad")).expect("bad dir");
+        let paths = RuntimePaths::new(&resources, &local);
+        let runtime = PiRuntime::from_paths(paths, None);
+        let status = runtime.status();
+        assert_eq!(status.state, "degraded");
+        assert!(status.message.contains("read-only"));
         let _ = fs::remove_dir_all(root);
     }
 }

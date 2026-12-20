@@ -32,26 +32,26 @@ No other feature ID is claimed as implemented by Phase 2.
 
 ### Phase 3 implementation status (2026-12-20)
 
-Phase 3 (`phase-3/pi-runtime`, `docs/implementation/phase-3-pi-runtime.md`) partially implements the Pi runtime/provider/packaging subset below. Evidence: Node adapter/provider protocol tests (`pi-runtime/adapter/tests/`), Rust unit tests in `src-tauri/src/{credentials,store,provider,pi_runtime}.rs`, frontend host-service/provider-setup tests, and the GitHub Actions `pi_adapter` and `build_windows_x64` jobs (including the bundled Pi CLI offline check and NSIS installer artifact). Real paid-provider calls and interactive GUI acceptance were not run in CI.
+Phase 3 (`phase-3/pi-runtime`, `docs/implementation/phase-3-pi-runtime.md`) partially implements the Pi runtime/provider/packaging subset below. Evidence: Node adapter/provider protocol tests (`pi-runtime/adapter/tests/`, including recorded Pi fixtures), actual pinned Pi CLI + bundled Node + credential-free loopback mock endpoint integration test, Rust unit tests in `src-tauri/src/{credentials,store,provider,pi_runtime,atomic_file,process_tree}.rs`, frontend host-service/provider-setup/compact-sidebar tests, and the GitHub Actions `pi_adapter` and `build_windows_x64` jobs (including installed NSIS nested-resource and `--runtime-check` verification). Real paid-provider calls and interactive GUI acceptance were not run in CI.
 
 | ID | Status in Phase 3 | Evidence / remaining gap |
 |---|---|---|
 | PI-01 | Partial | Production default `ChatService` is host-backed and invokes the bundled Pi Agent; Phase 3 uses the verified RPC provider `droid-custom`. |
-| PI-02 | Partial | Build-time staged portable Node 26.15.1 + locked Pi 1.10.0; no runtime npm/installer/update; full license inventory pending. |
-| PI-03 | Partial | `models.json` generation matches the documented provider/model/thinking map contract; provider snapshots/legacy migration deferred. |
-| PI-04 | Partial | Per-turn adapter spawns Pi with `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, env-only key; external tool subprocess stripping not applicable because shell tools remain disabled. |
-| PI-05 | Partial | Adapter translates text deltas/final text/tool events/errors/session ids over strict JSONL; rich Android step-presentation UI deferred. |
-| PI-06 | Partial | Turn lifecycle, 300 s watchdog, work dir cleanup, cancellation and crash/error reporting implemented and tested; warm-process pooling deferred. |
-| PI-07 | Partial | Instructions (`AGENTS.md`) and stable session mapping/restart persistence implemented; full Android memory/instructions parity deferred. |
-| PI-08 | Partial | Runtime status verifies staged resources and reports truthful unavailable/ready state; provider setup required before send. |
-| PROV-02 | Partial | Provider model selection and thinking level persisted in provider config; multi-engine catalog deferred. |
-| PROV-03 | Partial | React Provider setup dialog supports name/API/Base URL/key/model/discovery/test/save; no manual JSON required. |
-| PROV-04 | Partial | URL policy (HTTPS; credential-free loopback HTTP only), strict validation, key redaction; provider snapshot migration deferred. |
-| PROV-06 | Partial | `/models` discovery and configuration test via bundled Node helper with timeout/cap/redirect policy; capability probing not claimed. |
-| SESS-01 | Partial | Phase 3 focused conversation store at `conversations.json` with atomic writes and `.bad` recovery; full Phase 4 data surface deferred. |
-| SESS-02 | Partial | Phase 3 message/conversation camelCase schema implemented for the frontend; Android-format migration/import deferred. |
-| SESS-03 | Partial | Stable conversation-to-Pi session ids persisted in `sessions.json`; forget/delete UI deferred. |
-| CHAT-07 | Partial | Runtime/Pi error messages surfaced as failed assistant messages and accessible host errors; full Android error mapping deferred. |
+| PI-02 | Partial | Build-time staged portable Node 26.15.1 + locked Pi 1.10.0; no runtime npm/installer/update; installed nested resource layout verified; full license inventory pending. |
+| PI-03 | Partial | `models.json` generation matches the documented provider/model/thinking map contract and makes edited selected-model limits authoritative; provider generation store implemented, legacy snapshot migration deferred. |
+| PI-04 | Partial | Per-turn adapter spawns Pi under a host-owned kill-on-close Job Object with `PI_CODING_AGENT_DIR`, `PI_CODING_AGENT_SESSION_DIR`, `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, env-only key; all Pi built-in tools disabled (`defaultTools: []`) because path guard is not available, so tool-subprocess key stripping is not claimed. |
+| PI-05 | Partial | Adapter translates text deltas/final text/tool events/errors/session ids over strict LF-only JSONL with UTF-8 stream decoding and bounded last-stderr-line diagnostics; rich Android step-presentation UI deferred. |
+| PI-06 | Partial | Turn lifecycle, 300 s watchdog, Job Object tree termination, stale/run dir cleanup, durable completion/error reporting, cancellation and crash handling implemented and tested; warm-process pooling deferred. |
+| PI-07 | Partial | Instructions (`AGENTS.md`) and stable session mapping/restart persistence implemented with write-before-memory and mapping-failure surfacing; full Android memory/instructions parity deferred. |
+| PI-08 | Partial | Runtime status verifies staged/installed resources and reports truthful unavailable/ready/degraded states with explicit store/provider errors; installed `Droid.exe --runtime-check` verified in CI. |
+| PROV-02 | Partial | Provider model selection and thinking level persisted in immutable provider generations; multi-engine catalog deferred. |
+| PROV-03 | Partial | React Provider setup dialog supports name/API/Base URL/key/model/discovery/test/save, selected-model limits, focus trap/background inert/focus restore, conditional key clearing; no manual JSON required. |
+| PROV-04 | Partial | URL policy (HTTPS; credential-free loopback HTTP including IPv6 `[::1]`), strict validation, key redaction, credential-origin binding, transactional config+credential generations preserving previous on failure; legacy snapshot migration deferred. |
+| PROV-06 | Partial | `/models` discovery and configuration test via bundled Node helper with timeout, incremental 4 MB cap, redirect policy and Job Object ownership; capability probing not claimed. |
+| SESS-01 | Partial | Phase 3 focused conversation store at `conversations.json` with Windows-safe atomic replacement (`MoveFileExW`), transactional pair commits, interrupted `streaming` recovery to `error`/`Interrupted`, and read-only preservation on failed `.bad` backup; full Phase 4 data surface deferred. |
+| SESS-02 | Partial | Phase 3 message/conversation camelCase schema implemented for the frontend; Android numeric-timestamp format conversion/import deferred to Phase 4 (requires engine/session/unknown-kind migration). |
+| SESS-03 | Partial | Stable conversation-to-Pi session ids persisted transactionally in `sessions.json`; forget/delete UI deferred. |
+| CHAT-07 | Partial | Runtime/Pi error messages surfaced as failed assistant messages and accessible host errors; transcript save failures are reported as errors rather than live success; full Android error mapping deferred. |
 
 No other feature ID is claimed as implemented by Phase 3.
 

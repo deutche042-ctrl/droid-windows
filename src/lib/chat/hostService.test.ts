@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const invokeMock = vi.fn();
 const unlistenMock = vi.fn();
+const listenMock = vi.fn();
 let eventHandler: ((event: { payload: unknown }) => void) | null = null;
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -9,10 +10,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_event: string, handler: (event: { payload: unknown }) => void) => {
-    eventHandler = handler;
-    return unlistenMock;
-  }),
+  listen: (...args: unknown[]) => listenMock(...args),
 }));
 
 import { createHostChatService } from "./hostService";
@@ -31,6 +29,11 @@ describe("host-backed ChatService", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     unlistenMock.mockReset();
+    listenMock.mockReset();
+    listenMock.mockImplementation(async (_event: string, handler: (event: { payload: unknown }) => void) => {
+      eventHandler = handler;
+      return unlistenMock;
+    });
     eventHandler = null;
   });
 
@@ -67,6 +70,7 @@ describe("host-backed ChatService", () => {
     );
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
     expect(onAccepted).toHaveBeenCalledTimes(1);
 
     eventHandler?.({
@@ -86,6 +90,51 @@ describe("host-backed ChatService", () => {
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
     expect(unlistenMock).toHaveBeenCalled();
+  });
+
+  it("registers the event listener before invoking chat_send_message", async () => {
+    let resolveListen: ((stop: () => void) => void) | null = null;
+    listenMock.mockImplementation(
+      () =>
+        new Promise<() => void>((resolve) => {
+          resolveListen = resolve;
+        }),
+    );
+    invokeMock.mockResolvedValueOnce({
+      runId: "run-1",
+      conversationId: "conv-1",
+      userMessageId: "user-1",
+      assistantMessageId: "assistant-1",
+    });
+    const service = createHostChatService();
+    const promise = service.sendMessage(
+      { conversationId: "conv-1", text: "Hello", attachments: [] },
+      { onMessage: vi.fn(), onError: vi.fn(), onDone: vi.fn() },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invokeMock).not.toHaveBeenCalled();
+    resolveListen?.(unlistenMock);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    eventHandler?.({
+      payload: { type: "done", runId: "run-1", conversationId: "conv-1", cancelled: false },
+    });
+    await expect(promise).resolves.toBeUndefined();
+  });
+
+  it("rejects without starting a turn when listener registration fails", async () => {
+    listenMock.mockRejectedValueOnce(new Error("listener unavailable"));
+    const service = createHostChatService();
+    await expect(
+      service.sendMessage(
+        { conversationId: "conv-1", text: "Hello", attachments: [] },
+        { onMessage: vi.fn(), onError: vi.fn(), onDone: vi.fn() },
+      ),
+    ).rejects.toThrow("listener unavailable");
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it("propagates errors and cancels the conversation-scoped runtime run", async () => {

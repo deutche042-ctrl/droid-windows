@@ -1,13 +1,16 @@
 //! OpenAI-compatible provider configuration and Pi `models.json` generation.
 //!
-//! Non-secret provider metadata is stored in `%LOCALAPPDATA%\Droid\providers\provider.json`;
-//! the API key lives only in Windows DPAPI storage (`credentials.rs`).
+//! Non-secret provider metadata plus credential-origin binding is committed as
+//! immutable generations under `%LOCALAPPDATA%\Droid\providers/generations/`
+//! with an atomic `provider.current` pointer. The API key lives only in Windows
+//! DPAPI storage under `%LOCALAPPDATA%\Droid\secrets/`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::atomic_file::write_atomic;
 use crate::credentials;
 
 pub const PI_PROVIDER_ID: &str = "droid-custom";
@@ -127,63 +130,104 @@ impl From<(&ProviderConfig, bool)> for ProviderView {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRecord {
+    #[serde(flatten)]
+    pub config: ProviderConfig,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_origin: Option<String>,
+}
+
 fn valid_thinking_levels(levels: &[String]) -> bool {
     levels
         .iter()
         .all(|level| THINKING_LEVELS.contains(&level.as_str()))
 }
 
-fn host_from_url(raw: &str) -> Option<(String, String)> {
-    let scheme_end = raw.find("://")?;
-    let scheme = raw[..scheme_end].to_ascii_lowercase();
-    let rest = &raw[scheme_end + 3..];
-    let authority = rest
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+fn parse_url_parts(raw: &str) -> Option<(String, String, u16)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
     if authority.is_empty() || authority.contains('@') {
         return None;
     }
-    let host = if authority.starts_with('[') {
-        authority
-            .split(']')
-            .next()
-            .map(|value| format!("{value}]"))
-            .unwrap_or_default()
+    let (host, port_text) = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let host = &authority[..=end];
+        let rest = &authority[end + 1..];
+        let port = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.strip_prefix(':')?)
+        };
+        (host, port)
     } else {
-        authority.split(':').next().unwrap_or_default().to_string()
+        let mut parts = authority.splitn(2, ':');
+        let host = parts.next()?;
+        let port = parts.next();
+        (host, port)
     };
-    Some((scheme, host))
+    let bracket_host = host.starts_with('[') && host.ends_with(']');
+    if host.is_empty()
+        || (!bracket_host && (host.contains('[') || host.contains(']')))
+        || host.contains('/')
+        || host.contains('\\')
+    {
+        return None;
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let port = match port_text {
+        Some("") => return None,
+        Some(value) => value.parse::<u16>().ok()?,
+        None => default_port,
+    };
+    Some((scheme, host.to_ascii_lowercase(), port))
+}
+
+/// Normalizes a provider base URL to `scheme://host[:port]` for credential binding.
+pub fn normalize_origin(raw: &str) -> Option<String> {
+    let (scheme, host, port) = parse_url_parts(raw)?;
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    if port == default_port {
+        Some(format!("{scheme}://{host}"))
+    } else {
+        Some(format!("{scheme}://{host}:{port}"))
+    }
+}
+
+fn host_is_loopback(host: &str) -> bool {
+    host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1"
 }
 
 pub fn validate_base_url(raw: &str, has_key: bool) -> Result<(), String> {
-    let trimmed = raw.trim();
-    let Some((scheme, host)) = host_from_url(trimmed) else {
+    let Some((scheme, host, _port)) = parse_url_parts(raw) else {
         return Err("Provider base URL is not a valid URL.".to_string());
     };
-    if !trimmed.contains('.') && host != "localhost" {
-        return Err("Provider base URL must name a valid host.".to_string());
-    }
     if scheme == "https" {
         return Ok(());
     }
-    if scheme == "http" {
-        if has_key {
-            return Err(
-                "Plain HTTP is not allowed when an API key is supplied; use HTTPS.".to_string(),
-            );
-        }
-        let local = host == "localhost" || host == "127.0.0.1" || host == "[::1]" || host == "::1";
-        if local {
-            return Ok(());
-        }
-        return Err(
-            "Plain HTTP is allowed only for credential-free localhost provider requests."
-                .to_string(),
-        );
+    if has_key {
+        return Err("Plain HTTP is not allowed when an API key is supplied; use HTTPS.".to_string());
     }
-    Err("Provider base URL must use HTTPS.".to_string())
+    if host_is_loopback(&host) {
+        Ok(())
+    } else {
+        Err("Plain HTTP is allowed only for credential-free localhost provider requests.".to_string())
+    }
 }
 
 pub fn validate_provider(config: &ProviderConfig, has_key: bool) -> Result<(), String> {
@@ -247,18 +291,29 @@ pub fn validate_provider(config: &ProviderConfig, has_key: bool) -> Result<(), S
     Ok(())
 }
 
-fn model_entry(config: &ProviderConfig, model: &ProviderModel) -> Value {
+fn model_entry(config: &ProviderConfig, model: &ProviderModel, selected: bool) -> Value {
     let id = model.id.trim();
-    let context = model
-        .context_window
-        .unwrap_or(config.context_window)
-        .max(1_024);
-    let max_tokens = model.max_tokens.unwrap_or(config.max_tokens).min(context);
-    let levels = model
-        .thinking_levels
-        .clone()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| config.thinking_levels.clone());
+    let context = if selected {
+        config.context_window
+    } else {
+        model.context_window.unwrap_or(config.context_window)
+    }
+    .max(1_024);
+    let max_tokens = if selected {
+        config.max_tokens
+    } else {
+        model.max_tokens.unwrap_or(config.max_tokens)
+    }
+    .min(context);
+    let levels = if selected {
+        config.thinking_levels.clone()
+    } else {
+        model
+            .thinking_levels
+            .clone()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| config.thinking_levels.clone())
+    };
     let mut level_map = serde_json::Map::new();
     for level in THINKING_LEVELS {
         let value = if level == "off" {
@@ -277,10 +332,15 @@ fn model_entry(config: &ProviderConfig, model: &ProviderModel) -> Value {
             value.map_or(Value::Null, |text| Value::String(text.to_string())),
         );
     }
+    let reasoning = if selected {
+        config.reasoning
+    } else {
+        model.reasoning.unwrap_or(config.reasoning)
+    };
     json!({
         "id": id,
         "name": model.name.as_deref().unwrap_or(id),
-        "reasoning": model.reasoning.unwrap_or(config.reasoning),
+        "reasoning": reasoning,
         "contextWindow": context,
         "maxTokens": max_tokens,
         "input": ["text", "image"],
@@ -306,7 +366,7 @@ pub fn pi_models_config(config: &ProviderConfig, has_key: bool) -> Value {
     }
     let entries: Vec<Value> = models
         .iter()
-        .map(|model| model_entry(config, model))
+        .map(|model| model_entry(config, model, model.id.trim() == selected))
         .collect();
     let api_key = if has_key {
         "$DROID_PROVIDER_API_KEY"
@@ -326,69 +386,204 @@ pub fn pi_models_config(config: &ProviderConfig, has_key: bool) -> Value {
 }
 
 pub fn pi_settings_config() -> Value {
+    // No Pi built-in filesystem/shell tools are exposed until the permission
+    // broker can enforce canonical path authorization.
     json!({
-        "defaultTools": ["read", "write", "edit", "grep", "find", "ls"],
+        "defaultTools": [],
     })
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|_| "Unable to create the provider directory.".to_string())?;
-    }
-    let temp = path.with_extension("tmp");
-    fs::write(&temp, bytes).map_err(|_| "Unable to write provider configuration.".to_string())?;
-    if fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(path);
-        fs::rename(&temp, path)
-            .map_err(|_| "Unable to replace provider configuration.".to_string())?;
-    }
-    Ok(())
-}
-
 pub struct ProviderStore {
-    config_path: PathBuf,
-    secret_path: PathBuf,
+    pointer_path: PathBuf,
+    generations_dir: PathBuf,
+    secrets_dir: PathBuf,
 }
 
 impl ProviderStore {
     pub fn new(config_path: PathBuf, secret_path: PathBuf) -> Self {
+        let providers_dir = config_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let secrets_dir = secret_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
         Self {
-            config_path,
-            secret_path,
+            pointer_path: providers_dir.join("provider.current"),
+            generations_dir: providers_dir.join("generations"),
+            secrets_dir,
         }
     }
 
-    pub fn load_config(&self) -> Option<ProviderConfig> {
-        fs::read_to_string(&self.config_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<ProviderConfig>(&text).ok())
+    pub fn load_record(&self) -> Result<Option<ProviderRecord>, String> {
+        if !self.pointer_path.exists() {
+            return Ok(None);
+        }
+        let pointer = fs::read_to_string(&self.pointer_path).map_err(|_| {
+            "Provider configuration pointer is unreadable; the existing file was preserved."
+                .to_string()
+        })?;
+        let generation = pointer.trim().parse::<u64>().map_err(|_| {
+            "Provider configuration pointer is malformed; the existing file was preserved."
+                .to_string()
+        })?;
+        let path = self
+            .generations_dir
+            .join(format!("provider-{generation}.json"));
+        let text = fs::read_to_string(&path).map_err(|_| {
+            "The active provider configuration generation is unreadable; it was preserved."
+                .to_string()
+        })?;
+        let record: ProviderRecord = serde_json::from_str(&text).map_err(|_| {
+            "The active provider configuration generation is not valid JSON; it was preserved."
+                .to_string()
+        })?;
+        if record.generation != generation {
+            return Err(
+                "The active provider configuration generation does not match its pointer."
+                    .to_string(),
+            );
+        }
+        Ok(Some(record))
     }
 
-    pub fn save_config(&self, config: &ProviderConfig) -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(config)
+    pub fn load_credential(&self, record: &ProviderRecord) -> Result<Option<String>, String> {
+        let Some(file) = record.credential_file.as_deref() else {
+            return Ok(None);
+        };
+        let path = self.secrets_dir.join(file);
+        if !path.exists() {
+            return Err(
+                "The saved provider credential is missing; enter the API key again.".to_string(),
+            );
+        }
+        credentials::load_secret(&path)
+    }
+
+    pub fn has_credential(&self, record: &ProviderRecord) -> bool {
+        record
+            .credential_file
+            .as_deref()
+            .map(|file| self.secrets_dir.join(file).exists())
+            .unwrap_or(false)
+    }
+
+    pub fn view(&self, record: &ProviderRecord) -> ProviderView {
+        ProviderView::from((&record.config, self.has_credential(record)))
+    }
+
+    fn next_generation(previous: Option<u64>) -> u64 {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(1);
+        match previous {
+            Some(value) if stamp <= value => value + 1,
+            _ => stamp,
+        }
+    }
+
+    pub fn commit(
+        &self,
+        config: ProviderConfig,
+        api_key: Option<String>,
+    ) -> Result<ProviderRecord, String> {
+        let current = self.load_record()?;
+        let current_has_key = current
+            .as_ref()
+            .map(|record| self.has_credential(record))
+            .unwrap_or(false);
+        let new_origin = normalize_origin(&config.base_url)
+            .ok_or_else(|| "Provider base URL is not a valid URL.".to_string())?;
+        let raw_key = api_key.as_deref();
+        let new_key_supplied = raw_key
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        let clear_key = raw_key.is_some() && !new_key_supplied;
+        let has_key_after = if new_key_supplied {
+            true
+        } else if clear_key {
+            false
+        } else {
+            current_has_key
+        };
+        validate_provider(&config, has_key_after)?;
+
+        let current_origin = current
+            .as_ref()
+            .and_then(|record| record.credential_origin.clone());
+        if current_has_key && !new_key_supplied && !clear_key {
+            if current_origin.as_deref() != Some(new_origin.as_str()) {
+                return Err(
+                    "Enter a new API key when changing the provider origin; the saved key is bound to the previous origin."
+                        .to_string(),
+                );
+            }
+        }
+
+        let previous_generation = current.as_ref().map(|record| record.generation);
+        let generation = Self::next_generation(previous_generation);
+        let mut new_credential_written: Option<PathBuf> = None;
+        let (credential_file, credential_origin) = if new_key_supplied {
+            let file = format!("provider-{generation}.bin");
+            let path = self.secrets_dir.join(&file);
+            credentials::save_secret(&path, raw_key.unwrap_or("").trim()).map_err(|error| {
+                format!(
+                    "Unable to store the provider credential; previous configuration preserved: {error}"
+                )
+            })?;
+            new_credential_written = Some(path);
+            (Some(file), Some(new_origin.clone()))
+        } else if clear_key {
+            (None, None)
+        } else if current_has_key {
+            let Some(record) = current.as_ref() else {
+                return Err("The saved provider credential is unavailable.".to_string());
+            };
+            let Some(file) = record.credential_file.clone() else {
+                return Err("The saved provider credential is unavailable.".to_string());
+            };
+            if !self.secrets_dir.join(&file).exists() {
+                return Err(
+                    "The saved provider credential is missing; enter the API key again."
+                        .to_string(),
+                );
+            }
+            let origin = record.credential_origin.clone().ok_or_else(|| {
+                "The saved provider credential has no origin binding; enter the API key again."
+                    .to_string()
+            })?;
+            (Some(file), Some(origin))
+        } else {
+            (None, None)
+        };
+
+        let record = ProviderRecord {
+            config,
+            generation,
+            credential_file,
+            credential_origin,
+        };
+        let generation_path = self
+            .generations_dir
+            .join(format!("provider-{generation}.json"));
+        let bytes = serde_json::to_vec_pretty(&record)
             .map_err(|_| "Unable to serialize provider configuration.".to_string())?;
-        atomic_write(&self.config_path, &bytes)
-    }
-
-    pub fn has_key(&self) -> bool {
-        credentials::has_secret(&self.secret_path)
-    }
-
-    pub fn load_key(&self) -> Result<Option<String>, String> {
-        credentials::load_secret(&self.secret_path)
-    }
-
-    pub fn save_key(&self, key: &str) -> Result<(), String> {
-        credentials::save_secret(&self.secret_path, key)
-    }
-
-    pub fn delete_key(&self) -> Result<(), String> {
-        credentials::delete_secret(&self.secret_path)
-    }
-
-    pub fn view(&self, config: &ProviderConfig) -> ProviderView {
-        ProviderView::from((config, self.has_key()))
+        if let Err(error) = write_atomic(&generation_path, &bytes) {
+            if let Some(path) = &new_credential_written {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+        if let Err(error) = write_atomic(&self.pointer_path, generation.to_string().as_bytes()) {
+            let _ = fs::remove_file(&generation_path);
+            if let Some(path) = &new_credential_written {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+        Ok(record)
     }
 }
 
@@ -396,10 +591,25 @@ impl ProviderStore {
 mod tests {
     use super::*;
 
-    fn sample_config() -> ProviderConfig {
+    fn temp_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "droid-provider-test-{}-{}-{name}",
+            std::process::id(),
+            crate::store::now_iso().replace(':', "-")
+        ))
+    }
+
+    fn store_at(root: &Path) -> ProviderStore {
+        ProviderStore::new(
+            root.join("providers").join("provider.json"),
+            root.join("secrets").join("provider.bin"),
+        )
+    }
+
+    fn sample_config(base_url: &str) -> ProviderConfig {
         ProviderConfig {
             name: "Example".to_string(),
-            base_url: "https://api.example.com/v1".to_string(),
+            base_url: base_url.to_string(),
             api: "openai-completions".to_string(),
             model: "gpt-example".to_string(),
             context_window: 32_000,
@@ -419,17 +629,27 @@ mod tests {
     }
 
     #[test]
-    fn url_policy_enforces_https_and_keyless_localhost() {
+    fn url_policy_enforces_https_keyless_loopback_and_ipv6() {
         assert!(validate_base_url("https://api.example.com/v1", true).is_ok());
         assert!(validate_base_url("http://127.0.0.1:8080/v1", false).is_ok());
+        assert!(validate_base_url("http://[::1]:8080/v1", false).is_ok());
+        assert!(validate_base_url("http://[::1]:8080/v1", true).is_err());
         assert!(validate_base_url("http://127.0.0.1:8080/v1", true).is_err());
         assert!(validate_base_url("http://example.com/v1", false).is_err());
         assert!(validate_base_url("https://user:pass@api.example.com/v1", true).is_err());
+        assert_eq!(
+            normalize_origin("https://API.Example.com:443/v1").as_deref(),
+            Some("https://api.example.com")
+        );
+        assert_eq!(
+            normalize_origin("http://[::1]:8080/v1").as_deref(),
+            Some("http://[::1]:8080")
+        );
     }
 
     #[test]
     fn provider_validation_and_models_json_match_contract() {
-        let config = sample_config();
+        let config = sample_config("https://api.example.com/v1");
         assert!(validate_provider(&config, true).is_ok());
         let models = pi_models_config(&config, true);
         let provider = &models["providers"][PI_PROVIDER_ID];
@@ -438,32 +658,109 @@ mod tests {
         assert_eq!(provider["apiKey"], "$DROID_PROVIDER_API_KEY");
         let entry = &provider["models"][0];
         assert_eq!(entry["id"], "gpt-example");
-        assert_eq!(entry["contextWindow"], 64_000);
-        assert_eq!(entry["maxTokens"], 8_192);
+        assert_eq!(entry["contextWindow"], 32_000);
+        assert_eq!(entry["maxTokens"], 4_096);
         assert_eq!(entry["thinkingLevelMap"]["off"], "none");
         assert_eq!(entry["thinkingLevelMap"]["high"], "high");
         assert!(entry["thinkingLevelMap"]["medium"].is_null());
 
         let keyless = pi_models_config(&config, false);
         assert_eq!(keyless["providers"][PI_PROVIDER_ID]["apiKey"], "droid");
+        assert_eq!(pi_settings_config()["defaultTools"], json!([]));
     }
 
     #[test]
-    fn provider_config_store_round_trips_without_key() {
-        let root = std::env::temp_dir().join(format!(
-            "droid-provider-test-{}-{}",
-            std::process::id(),
-            crate::store::now_iso().replace(':', "-")
-        ));
-        let config_path = root.join("providers").join("provider.json");
-        let secret_path = root.join("secrets").join("provider.bin");
-        let store = ProviderStore::new(config_path, secret_path);
-        let config = sample_config();
-        store.save_config(&config).expect("save config");
-        assert_eq!(store.load_config(), Some(config.clone()));
-        assert!(!store.has_key());
-        let view = store.view(&config);
-        assert!(!view.has_api_key);
+    fn provider_transaction_commits_generations_and_binds_origin() {
+        let root = temp_root("transaction");
+        let store = store_at(&root);
+        let first = store
+            .commit(
+                sample_config("https://origin-a.example.com/v1"),
+                None,
+            )
+            .expect("first commit");
+        assert_eq!(first.credential_file, None);
+        assert!(store.load_record().expect("load").is_some());
+
+        let second = store
+            .commit(
+                sample_config("https://origin-a.example.com/v1"),
+                Some("key-A".to_string()),
+            )
+            .expect("key commit");
+        assert!(store.has_credential(&second));
+        assert_eq!(
+            second.credential_origin.as_deref(),
+            Some("https://origin-a.example.com")
+        );
+
+        let third = store
+            .commit(
+                sample_config("https://origin-a.example.com/v1"),
+                None,
+            )
+            .expect("preserve key");
+        assert_eq!(third.credential_file, second.credential_file);
+
+        let rejected = store.commit(
+            sample_config("https://origin-b.example.com/v1"),
+            None,
+        );
+        assert!(rejected.is_err());
+        assert_eq!(
+            store
+                .load_record()
+                .expect("load")
+                .expect("active")
+                .config
+                .base_url,
+            "https://origin-a.example.com/v1"
+        );
+
+        let fourth = store
+            .commit(
+                sample_config("https://origin-b.example.com/v1"),
+                Some("key-B".to_string()),
+            )
+            .expect("new key origin change");
+        assert_eq!(
+            fourth.credential_origin.as_deref(),
+            Some("https://origin-b.example.com")
+        );
+        assert_eq!(fourth.generation, third.generation + 1);
+
+        let fifth = store
+            .commit(
+                sample_config("https://origin-b.example.com/v1"),
+                Some(String::new()),
+            )
+            .expect("clear key");
+        assert_eq!(fifth.credential_file, None);
+        assert_eq!(store.load_credential(&fifth).expect("load credential"), None);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn credential_write_failure_preserves_previous_active_generation() {
+        let root = temp_root("cred-failure");
+        let store = store_at(&root);
+        let first = store
+            .commit(
+                sample_config("https://origin-a.example.com/v1"),
+                Some("key-A".to_string()),
+            )
+            .expect("initial");
+        let secrets_dir = root.join("secrets");
+        let _ = fs::remove_dir_all(&secrets_dir);
+        fs::write(&secrets_dir, b"blocker").expect("blocker");
+        let failed = store.commit(
+            sample_config("https://origin-a.example.com/v1"),
+            Some("key-B".to_string()),
+        );
+        assert!(failed.is_err());
+        let active = store.load_record().expect("load").expect("active");
+        assert_eq!(active.generation, first.generation);
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -18,6 +18,14 @@ describe("global stylesheet accessibility regressions", () => {
     expect(rule).not.toMatch(/opacity:\s*0\.[0-8]/);
   });
 
+  it("keeps provider field hints readable with muted body-small typography", () => {
+    const rule = /\.provider-field__hint\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/color:\s*var\(--muted\)/);
+    expect(rule).toMatch(/var\(--droid-type-body-small\)/);
+    expect(rule).not.toMatch(/var\(--faint\)/);
+    expect(rule).not.toMatch(/11px/);
+  });
+
   it("restores a visible composer textarea outline in forced-colors mode", () => {
     const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
     const rule = /\.composer__input:focus-visible\s*\{([^}]*)\}/s.exec(forced)?.[1] ?? "";

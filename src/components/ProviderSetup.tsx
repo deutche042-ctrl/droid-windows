@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { CheckIcon, CloseIcon, RetryIcon } from "./Icons";
 import { formatIpcError } from "../lib/ipc";
 import {
@@ -15,7 +16,11 @@ import type { ProviderApi, ProviderConfig, ProviderModel, RuntimeStatus } from "
 interface ProviderSetupProps {
   open: boolean;
   onClose: () => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
 }
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 const DEFAULT_PROVIDER: ProviderConfig = {
   name: "",
@@ -56,7 +61,12 @@ function configFromFields(
   };
 }
 
-export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
+export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupProps) {
+  const modalRef = useRef<HTMLElement>(null);
+  const scrimRef = useRef<HTMLDivElement>(null);
+  const focusedOnceRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [name, setName] = useState(DEFAULT_PROVIDER.name);
   const [baseUrl, setBaseUrl] = useState(DEFAULT_PROVIDER.baseUrl);
   const [api, setApi] = useState<ProviderApi>(DEFAULT_PROVIDER.api);
@@ -69,7 +79,7 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
   const [models, setModels] = useState<ProviderModel[]>(DEFAULT_PROVIDER.models);
   const [apiKey, setApiKey] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -77,7 +87,8 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
 
   useEffect(() => {
     if (!open) {
-      return;
+      setLoading(true);
+      return undefined;
     }
     let active = true;
     setLoading(true);
@@ -118,21 +129,110 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
     if (!open) {
       return undefined;
     }
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const scrim = scrimRef.current;
+    const parent = scrim?.parentElement ?? null;
+    const inerted: HTMLElement[] = [];
+    if (parent !== null && scrim !== null) {
+      for (const child of Array.from(parent.children)) {
+        if (child === scrim || !(child instanceof HTMLElement)) {
+          continue;
+        }
+        if (!child.hasAttribute("inert")) {
+          child.setAttribute("inert", "");
+          inerted.push(child);
+        }
+      }
+    }
+    focusedOnceRef.current = false;
+    const modal = modalRef.current;
+    modal?.focus();
+
+    const getFocusable = (): HTMLElement[] =>
+      Array.from(modal?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? []);
     const handleKey = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const items = getFocusable();
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      const active = document.activeElement;
+      if (firstItem === undefined || lastItem === undefined) {
+        event.preventDefault();
+        modal?.focus();
+        return;
+      }
+      const inside = modal?.contains(active) ?? false;
+      if (event.shiftKey && (active === firstItem || !inside)) {
+        event.preventDefault();
+        lastItem.focus();
+      } else if (!event.shiftKey && (active === lastItem || !inside)) {
+        event.preventDefault();
+        firstItem.focus();
       }
     };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [open, onClose]);
+    document.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("keydown", handleKey);
+      for (const element of inerted) {
+        element.removeAttribute("inert");
+      }
+      const target = returnFocusRef?.current ?? previouslyFocused;
+      target?.focus();
+    };
+  }, [open, returnFocusRef]);
+
+  useEffect(() => {
+    if (!open || loading || focusedOnceRef.current) {
+      return;
+    }
+    focusedOnceRef.current = true;
+    const modal = modalRef.current;
+    if (modal === null) {
+      return;
+    }
+    const target =
+      modal.querySelector<HTMLElement>("[data-autofocus]") ??
+      modal.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ??
+      modal;
+    target.focus();
+  }, [open, loading]);
 
   if (!open) {
     return null;
   }
 
+  const selectedModelId = model.trim();
+  const effectiveModels = models.map((item) =>
+    item.id.trim() === selectedModelId
+      ? {
+          ...item,
+          contextWindow,
+          maxTokens,
+          reasoning,
+          thinkingLevels: [...thinkingLevels],
+        }
+      : item,
+  );
   const currentConfig = (): ProviderConfig =>
-    configFromFields(name, baseUrl, api, model, contextWindow, maxTokens, reasoning, thinkingLevels, thinkingLevel, models);
+    configFromFields(
+      name,
+      baseUrl,
+      api,
+      model,
+      contextWindow,
+      maxTokens,
+      reasoning,
+      thinkingLevels,
+      thinkingLevel,
+      effectiveModels,
+    );
   const pendingKey = apiKey.trim().length > 0 ? apiKey.trim() : null;
 
   const handleFetchModels = async (): Promise<void> => {
@@ -168,13 +268,19 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
   };
 
   const handleSave = async (): Promise<void> => {
+    const submittedKey = pendingKey;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const saved = await saveProvider(currentConfig(), pendingKey);
+      const saved = await saveProvider(currentConfig(), submittedKey);
       setHasApiKey(Boolean(saved.hasApiKey));
-      setApiKey("");
+      setApiKey((current) => {
+        if (submittedKey !== null && current.trim() === submittedKey) {
+          return "";
+        }
+        return current;
+      });
       setNotice("Provider saved. API keys stay in Windows secure storage.");
       const status = await getRuntimeStatus();
       setRuntime(status);
@@ -186,8 +292,10 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
   };
 
   return (
-    <div className="modal-scrim" role="presentation" onClick={onClose}>
+    <div className="modal-scrim" role="presentation" ref={scrimRef} onClick={onClose}>
       <section
+        ref={modalRef}
+        tabIndex={-1}
         className="provider-modal"
         role="dialog"
         aria-modal="true"
@@ -205,7 +313,7 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
                 : `Pi runtime: ${runtime.state}${runtime.piVersion ? ` · Pi ${runtime.piVersion}` : ""}`}
             </p>
           </div>
-          <button type="button" className="icon-button" aria-label="Close provider setup" onClick={onClose}>
+          <button type="button" className="icon-button" aria-label="Close provider setup" onClick={() => onCloseRef.current()}>
             <CloseIcon size={18} />
           </button>
         </header>
@@ -242,7 +350,7 @@ export function ProviderSetup({ open, onClose }: ProviderSetupProps) {
             <div className="provider-form__grid">
               <label className="provider-field">
                 <span>Provider name</span>
-                <input aria-label="Provider name" value={name} onChange={(event) => setName(event.target.value)} placeholder="My provider" autoComplete="off" />
+                <input data-autofocus aria-label="Provider name" value={name} onChange={(event) => setName(event.target.value)} placeholder="My provider" autoComplete="off" />
               </label>
               <label className="provider-field">
                 <span>API type</span>

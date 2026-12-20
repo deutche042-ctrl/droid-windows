@@ -29,6 +29,7 @@ interface AppProps {
 export default function App({ service: injectedService }: AppProps = {}) {
   const isCompact = useIsCompact();
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const providerButtonRef = useRef<HTMLButtonElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isCompact);
   const [hostState, setHostState] = useState<HostConnectionState>({ status: "connecting" });
   const [hostAttempt, setHostAttempt] = useState(0);
@@ -138,10 +139,15 @@ export default function App({ service: injectedService }: AppProps = {}) {
         onNewConversation={handleNewConversation}
         onRetryConversations={() => void controller.loadConversations()}
         onOpenProvider={() => setProviderOpen(true)}
+        providerButtonRef={providerButtonRef}
         hostState={hostState}
         openerRef={menuButtonRef}
       />
-      <ProviderSetup open={providerOpen} onClose={() => setProviderOpen(false)} />
+      <ProviderSetup
+        open={providerOpen}
+        onClose={() => setProviderOpen(false)}
+        returnFocusRef={providerButtonRef}
+      />
       <div className={sidebarOpenClass.length > 0 ? "app-main-column app-main-column--sidebar-open" : "app-main-column"}>
         <header className="topbar">
           <button

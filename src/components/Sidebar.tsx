@@ -24,6 +24,7 @@ interface SidebarProps {
   onNewConversation: () => void;
   onRetryConversations: () => void;
   onOpenProvider?: () => void;
+  providerButtonRef?: RefObject<HTMLButtonElement | null>;
   hostState: HostConnectionState;
   openerRef?: RefObject<HTMLElement | null>;
 }
@@ -71,6 +72,7 @@ export function Sidebar({
   onNewConversation,
   onRetryConversations,
   onOpenProvider,
+  providerButtonRef,
   hostState,
   openerRef,
 }: SidebarProps) {
@@ -225,7 +227,7 @@ export function Sidebar({
 
       <div className="sidebar__footer">
         {onOpenProvider !== undefined && (
-          <button type="button" className="text-button sidebar__provider" onClick={onOpenProvider}>
+          <button ref={providerButtonRef} type="button" className="text-button sidebar__provider" onClick={onOpenProvider}>
             Provider setup
           </button>
         )}

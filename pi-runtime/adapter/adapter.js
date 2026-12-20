@@ -8,9 +8,28 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 
-const STALL_MS = 300_000;
+const DEFAULT_STALL_MS = 300_000;
 const EXIT_GRACE_MS = 5_000;
-const MAX_STDERR_LINES = 20;
+const MAX_STDERR_CHARS = 300;
+
+function resolveStallMs() {
+  const raw = process.env.DROID_PI_STALL_MS;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= 50 && value <= 3_600_000) {
+      return value;
+    }
+  }
+  return DEFAULT_STALL_MS;
+}
+
+function truncateChars(text, max) {
+  const chars = Array.from(text);
+  if (chars.length <= max) {
+    return text;
+  }
+  return chars.slice(0, max).join("");
+}
 
 function parseArgs(argv) {
   const out = { piCli: "", model: "", thinking: "", sessionId: "" };
@@ -113,6 +132,7 @@ function describeTool(toolName, rawArgs) {
 
 function main() {
   const options = parseArgs(process.argv.slice(2));
+  const stallMs = resolveStallMs();
   if (!options.piCli || !fs.existsSync(options.piCli)) {
     emit({ type: "error", message: "The Pi runtime CLI is missing or not staged." });
     emit({ type: "done", ok: false, error: "The Pi runtime CLI is missing or not staged." });
@@ -146,16 +166,17 @@ function main() {
   let streamedText = "";
   let lastError = null;
   let aborted = false;
-  void 0;
   let abortedMessage = null;
   let tentativeError = null;
   let sessionId = options.sessionId || "";
   const seenTools = new Set();
-  const stderrLines = [];
   let stdoutBuffer = "";
+  let stderrBuffer = "";
+  let lastStderrLine = "";
   let stallTimer = null;
   let exitTimer = null;
   let exited = false;
+  let adapterExited = false;
 
   function finalize(ok, errorMessage, wasCancelled) {
     if (done) {
@@ -211,7 +232,7 @@ function main() {
       } catch {
         // Already exited.
       }
-    }, STALL_MS);
+    }, stallMs);
     if (typeof stallTimer.unref === "function") {
       stallTimer.unref();
     }
@@ -363,7 +384,7 @@ function main() {
 
   function processStdout(chunk) {
     resetStallTimer();
-    stdoutBuffer += chunk.toString("utf8");
+    stdoutBuffer += chunk;
     let newline = stdoutBuffer.indexOf("\n");
     while (newline !== -1) {
       let line = stdoutBuffer.slice(0, newline);
@@ -385,20 +406,71 @@ function main() {
     }
   }
 
-  child.stdout.on("data", processStdout);
-  child.stderr.on("data", (chunk) => {
-    const lines = chunk.toString("utf8").split(/\r?\n/);
-    for (const line of lines) {
-      if (line.trim().length > 0) {
-        stderrLines.push(line.trim());
-        if (stderrLines.length > MAX_STDERR_LINES) {
-          stderrLines.shift();
-        }
+  function recordStderrLine(raw) {
+    const trimmed = raw.trim();
+    if (trimmed.length > 0) {
+      lastStderrLine = truncateChars(trimmed, MAX_STDERR_CHARS);
+    }
+  }
+
+  function processStderr(chunk) {
+    stderrBuffer += chunk;
+    let newline = stderrBuffer.indexOf("\n");
+    while (newline !== -1) {
+      let line = stderrBuffer.slice(0, newline);
+      stderrBuffer = stderrBuffer.slice(newline + 1);
+      if (line.endsWith("\r")) {
+        line = line.slice(0, -1);
       }
+      recordStderrLine(line);
+      newline = stderrBuffer.indexOf("\n");
+    }
+    if (stderrBuffer.length > MAX_STDERR_CHARS && !stderrBuffer.includes("\n")) {
+      stderrBuffer = stderrBuffer.slice(0, MAX_STDERR_CHARS);
+    }
+  }
+
+  function flushStderrPartial() {
+    if (stderrBuffer.length > 0) {
+      let line = stderrBuffer;
+      if (line.endsWith("\r")) {
+        line = line.slice(0, -1);
+      }
+      recordStderrLine(line);
+      stderrBuffer = "";
+    }
+  }
+
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  process.stdin.setEncoding("utf8");
+
+  child.stdout.on("data", processStdout);
+  child.stderr.on("data", processStderr);
+  child.stdin.on("error", (err) => {
+    if (done) {
+      return;
+    }
+    const message = `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`;
+    finalize(false, message, false);
+    try {
+      child.kill();
+    } catch {
+      // Already exited.
+    }
+  });
+  process.stdin.on("error", () => {
+    if (!done) {
+      cancelled = true;
+      finalize(false, "The prompt channel closed before the turn finished.", true);
     }
   });
 
   function exitAdapter() {
+    if (adapterExited) {
+      return;
+    }
+    adapterExited = true;
     try {
       process.stdin.destroy();
     } catch {
@@ -415,7 +487,7 @@ function main() {
     exitAdapter();
   });
 
-  child.on("exit", (code, signal) => {
+  child.on("exit", (code) => {
     exited = true;
     if (exitTimer) {
       clearTimeout(exitTimer);
@@ -425,6 +497,7 @@ function main() {
       clearTimeout(stallTimer);
       stallTimer = null;
     }
+    flushStderrPartial();
     if (!done) {
       const codeValue = typeof code === "number" ? code : -1;
       if (aborted) {
@@ -436,8 +509,11 @@ function main() {
       } else if (lastError) {
         finalize(false, lastError, false);
       } else {
-        const tail = stderrLines.filter((line) => line.trim().length > 0);
-        const message = tail.length > 0 ? tail[tail.length - 1] : codeValue !== 0 ? `Pi exited with code ${codeValue}` : "Pi ended before the turn finished";
+        const message = lastStderrLine.length > 0
+          ? lastStderrLine
+          : codeValue !== 0
+            ? `Pi exited with code ${codeValue}`
+            : "Pi ended before the turn finished";
         finalize(false, message, false);
       }
     }
@@ -446,7 +522,7 @@ function main() {
 
   let stdinBuffer = "";
   process.stdin.on("data", (chunk) => {
-    stdinBuffer += chunk.toString("utf8");
+    stdinBuffer += chunk;
     let newline = stdinBuffer.indexOf("\n");
     while (newline !== -1) {
       const line = stdinBuffer.slice(0, newline).trim();
@@ -478,6 +554,11 @@ function main() {
           child.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message })}\n`);
         } catch (err) {
           finalize(false, `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`, false);
+          try {
+            child.kill();
+          } catch {
+            // Already exited.
+          }
         }
       }
     }

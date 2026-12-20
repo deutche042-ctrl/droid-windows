@@ -1,9 +1,11 @@
+pub mod atomic_file;
 pub mod chat_ipc;
 pub mod credentials;
 pub mod ipc;
 pub mod lifecycle;
 pub mod logging;
 pub mod pi_runtime;
+pub mod process_tree;
 pub mod provider;
 pub mod store;
 

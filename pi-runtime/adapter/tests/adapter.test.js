@@ -95,3 +95,61 @@ test("adapter cancels an in-flight Pi turn and reports cancelled", async () => {
   assert.equal(final.type, "done");
   assert.equal(final.cancelled, true);
 });
+
+test("adapter replays recorded Pi success and error fixtures", async () => {
+  const success = await runAdapter([], "fixture-new").done;
+  assert.equal(success.events[success.events.length - 1].ok, true);
+  assert.equal(success.events[success.events.length - 1].sessionId, "pi-4f2c1a9b7d3e");
+  assert.ok(success.events.some((event) => event.type === "tool_start" && event.name === "Bash"));
+  assert.ok(success.events.some((event) => event.type === "assistant_text" && event.text.includes("PINEAPPLE-7319")));
+
+  const failure = await runAdapter([], "fixture-error").done;
+  const final = failure.events[failure.events.length - 1];
+  assert.equal(final.type, "done");
+  assert.equal(final.ok, false);
+  assert.match(final.error, /401/);
+});
+
+test("adapter decodes split UTF-8 and keeps LF-only line framing", async () => {
+  const result = await runAdapter([], "unicode split").done;
+  const texts = result.events.filter((event) => event.type === "assistant_text").map((event) => event.text);
+  assert.ok(texts.some((text) => text === "A😀B\u2028line"));
+  assert.ok(!texts.some((text) => text.includes("\uFFFD")));
+  assert.equal(result.events[result.events.length - 1].ok, true);
+});
+
+test("adapter keeps only the last bounded stderr logical line", async () => {
+  const result = await runAdapter([], "stderrcap").done;
+  const final = result.events[result.events.length - 1];
+  assert.equal(final.ok, false);
+  assert.equal(final.error, "z".repeat(300));
+  assert.ok(!result.raw.includes("early noise"));
+
+  const partial = await runAdapter([], "stderrpartial").done;
+  const partialFinal = partial.events[partial.events.length - 1];
+  assert.equal(partialFinal.ok, false);
+  assert.equal(partialFinal.error, "partial diagnostic");
+});
+
+test("adapter maps Pi powershell tool calls for future broker integration", async () => {
+  const result = await runAdapter([], "tool powershell").done;
+  assert.ok(result.events.some((event) => event.type === "tool_start" && event.name === "PowerShell"));
+  const final = result.events[result.events.length - 1];
+  assert.equal(final.ok, true);
+});
+
+test("adapter stall watchdog aborts a silent turn and reports failure", async () => {
+  const result = await runAdapter([], "slow response", { env: { DROID_PI_STALL_MS: "150" } }).done;
+  const final = result.events[result.events.length - 1];
+  assert.equal(final.type, "done");
+  assert.equal(final.ok, false);
+  assert.match(final.error, /stopped answering/i);
+});
+
+test("adapter handles a closed Pi stdin channel without crashing", async () => {
+  const result = await runAdapter([], "hello", { env: { MOCK_PI_MODE: "close-stdin" } }).done;
+  const final = result.events[result.events.length - 1];
+  assert.equal(final.type, "done");
+  assert.equal(final.ok, false);
+  assert.match(final.error, /Could not send the prompt to Pi|EPIPE/i);
+});

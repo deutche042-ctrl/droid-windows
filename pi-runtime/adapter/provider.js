@@ -56,9 +56,55 @@ function joinUrl(base, path) {
 }
 
 async function readLimited(response) {
-  const buffer = await response.arrayBuffer();
-  if (buffer.byteLength > MAX_RESPONSE_BYTES) {
-    throw new Error("Provider response exceeded the 4 MB limit.");
+  if (!response.body || typeof response.body.getReader !== "function") {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > MAX_RESPONSE_BYTES) {
+      throw new Error("Provider response exceeded the 4 MB limit.");
+    }
+    return new TextDecoder("utf-8").decode(buffer);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          // The stream may already be closed.
+        }
+        throw new Error("Provider response exceeded the 4 MB limit.");
+      }
+      chunks.push(value);
+    }
+  } catch (err) {
+    try {
+      await reader.cancel();
+    } catch {
+      // The stream may already be closed.
+    }
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Already released.
+    }
+  }
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
   }
   return new TextDecoder("utf-8").decode(buffer);
 }
@@ -128,9 +174,10 @@ function parseModels(json) {
 async function run() {
   const mode = process.argv[2] || "";
   const apiKey = process.env.DROID_PROVIDER_API_KEY || "";
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
-    input += chunk.toString("utf8");
+    input += chunk;
   }
   let config;
   try {

@@ -433,6 +433,16 @@ jobs:
           & '.\resources\pi-runtime\node\node.exe' '.\resources\pi-runtime\node_modules\@earendil-works\pi-coding-agent\dist\bundle\cli.js' --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Actual Pi CLI end-to-end integration test against local mock provider
+        shell: pwsh
+        env:
+          DROID_E2E_RUNTIME_ROOT: resources/pi-runtime
+        run: |
+          $env:PI_OFFLINE = '1'
+          $env:PI_SKIP_VERSION_CHECK = '1'
+          & '.\resources\pi-runtime\node\node.exe' --test pi-runtime/adapter/tests/e2e-pi.test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Tauri app and NSIS installer (x86_64-pc-windows-msvc)
         shell: pwsh
         run: |
@@ -456,6 +466,87 @@ jobs:
           Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path 'artifacts' $installer.Name) -Force
           Set-Content -LiteralPath 'artifacts/SHA256SUMS.txt' -Value ("$hash  $($installer.Name)") -Encoding utf8
           Write-Host ("Installer: {0}  SHA-256: {1}" -f $installer.Name, $hash)
+
+      - name: Verify installed NSIS runtime resource hierarchy and readiness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = @(Get-ChildItem -LiteralPath 'artifacts' -File -Filter '*-setup.exe')
+          if ($installer.Count -ne 1) {
+            throw "Expected one installer in artifacts, found $($installer.Count)."
+          }
+          $installProcess = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S' -Wait -PassThru
+          if ($installProcess.ExitCode -ne 0) {
+            throw "Silent NSIS install failed with exit code $($installProcess.ExitCode)."
+          }
+          Get-Process -Name 'Droid' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $candidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Droid\Droid.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Droid\Droid.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\com.droid.windows\Droid.exe')
+          )
+          $droidExe = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $droidExe) {
+            $programs = Join-Path $env:LOCALAPPDATA 'Programs'
+            if (Test-Path -LiteralPath $programs -PathType Container) {
+              $found = @(Get-ChildItem -Path $programs -Filter 'Droid.exe' -Recurse -Depth 3 -File -ErrorAction SilentlyContinue)
+              if ($found.Count -ge 1) { $droidExe = $found[0].FullName }
+            }
+          }
+          if (-not $droidExe) { throw 'Installed Droid.exe was not found after silent NSIS install.' }
+          $installRoot = Split-Path -Parent $droidExe
+          Write-Host "Installed Droid at $installRoot"
+
+          $requiredInstalled = @(
+            'pi-runtime/node/node.exe',
+            'pi-runtime/adapter/adapter.js',
+            'pi-runtime/adapter/provider.js',
+            'pi-runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js',
+            'pi-runtime/node_modules/@earendil-works/pi-coding-agent/package.json'
+          )
+          foreach ($relative in $requiredInstalled) {
+            $fullPath = Join-Path $installRoot $relative
+            if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) {
+              throw "Installed runtime resource missing at the expected nested path: $relative"
+            }
+          }
+          if (Test-Path -LiteralPath (Join-Path $installRoot 'pi-runtime/adapter.js')) {
+            throw 'Installed pi-runtime resources were flattened unexpectedly.'
+          }
+
+          $nodeExe = Join-Path $installRoot 'pi-runtime/node/node.exe'
+          $nodeVersion = (& $nodeExe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $nodeVersion -notmatch '^v26\.15\.1') {
+            throw "Installed bundled node.exe reported unexpected version: $nodeVersion"
+          }
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'droid-installed-pi-verify'
+          New-Item -ItemType Directory -Force -Path $verifyDir | Out-Null
+          $env:PI_OFFLINE = '1'
+          $env:PI_SKIP_VERSION_CHECK = '1'
+          $env:PI_CODING_AGENT_DIR = $verifyDir
+          $piCli = Join-Path $installRoot 'pi-runtime/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js'
+          $piVersion = (& $nodeExe $piCli --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $piVersion -notmatch '1\.10\.0') {
+            throw "Installed Pi CLI reported unexpected version: $piVersion"
+          }
+
+          $checkPath = Join-Path $env:RUNNER_TEMP 'droid-runtime-check.json'
+          $checkProcess = Start-Process -FilePath $droidExe -ArgumentList @('--runtime-check', $checkPath) -Wait -PassThru
+          if ($checkProcess.ExitCode -ne 0) {
+            throw "Installed Droid --runtime-check exited with code $($checkProcess.ExitCode)."
+          }
+          if (-not (Test-Path -LiteralPath $checkPath -PathType Leaf)) {
+            throw 'Installed Droid --runtime-check did not write its JSON report.'
+          }
+          $reportText = Get-Content -Raw -LiteralPath $checkPath
+          $report = $reportText | ConvertFrom-Json
+          if ($report.state -ne 'ready' -or -not $report.nodeAvailable -or -not $report.piAvailable -or -not $report.adapterAvailable) {
+            throw "Installed runtime readiness check failed: $reportText"
+          }
+          if ($report.piVersion -ne '1.10.0') {
+            throw "Installed runtime reported unexpected Pi version: $reportText"
+          }
+          Write-Host "Installed resource hierarchy and runtime readiness verified: $reportText"
 
       - name: Upload NSIS installer and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
