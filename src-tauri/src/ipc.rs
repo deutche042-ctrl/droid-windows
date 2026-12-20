@@ -86,7 +86,9 @@ fn validate_event_name(event: &str) -> Result<&str, String> {
 
 fn validate_message(message: &str) -> Result<&str, String> {
     if message.chars().take(MAX_MESSAGE_CHARS + 1).count() > MAX_MESSAGE_CHARS {
-        return Err(format!("message must be at most {MAX_MESSAGE_CHARS} characters"));
+        return Err(format!(
+            "message must be at most {MAX_MESSAGE_CHARS} characters"
+        ));
     }
     Ok(message)
 }

@@ -470,7 +470,10 @@ fn redact_url_userinfo(input: &str) -> String {
         let mut at_index = None;
         while cursor < bytes.len() {
             let byte = bytes[cursor];
-            if matches!(byte, b'/' | b'?' | b'#' | b'@' | b' ' | b'\t' | b'\r' | b'\n') {
+            if matches!(
+                byte,
+                b'/' | b'?' | b'#' | b'@' | b' ' | b'\t' | b'\r' | b'\n'
+            ) {
                 if byte == b'@' {
                     at_index = Some(cursor);
                 }
