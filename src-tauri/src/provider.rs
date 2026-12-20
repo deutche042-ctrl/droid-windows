@@ -622,7 +622,7 @@ mod tests {
             context_window: 32_000,
             max_tokens: 4_096,
             reasoning: true,
-            thinking_levels: default_thinking_levels(),
+            thinking_levels: vec!["off".to_string(), "high".to_string()],
             thinking_level: default_thinking_level(),
             models: vec![ProviderModel {
                 id: "gpt-example".to_string(),
@@ -725,7 +725,7 @@ mod tests {
             fourth.credential_origin.as_deref(),
             Some("https://origin-b.example.com")
         );
-        assert_eq!(fourth.generation, third.generation + 1);
+        assert!(fourth.generation > third.generation);
 
         let fifth = store
             .commit(

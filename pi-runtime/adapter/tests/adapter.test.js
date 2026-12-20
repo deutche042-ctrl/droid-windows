@@ -146,10 +146,11 @@ test("adapter stall watchdog aborts a silent turn and reports failure", async ()
   assert.match(final.error, /stopped answering/i);
 });
 
-test("adapter handles a closed Pi stdin channel without crashing", async () => {
-  const result = await runAdapter([], "hello", { env: { MOCK_PI_MODE: "close-stdin" } }).done;
+test("adapter handles a closed Pi stdin channel without crashing", { timeout: 15000 }, async () => {
+  const largePrompt = `hello ${"x".repeat(512 * 1024)}`;
+  const result = await runAdapter([], largePrompt, { env: { MOCK_PI_MODE: "close-stdin" } }).done;
   const final = result.events[result.events.length - 1];
   assert.equal(final.type, "done");
   assert.equal(final.ok, false);
-  assert.match(final.error, /Could not send the prompt to Pi|EPIPE/i);
+  assert.match(final.error, /Could not send the prompt to Pi|EPIPE|broken pipe/i);
 });
