@@ -76,9 +76,29 @@ const PREVIEW_REPLIES = [
   "```",
 ].join("\n");
 
-function delay(ms: number): Promise<void> {
+interface PreviewTurn {
+  cancelled: boolean;
+  timer: number | null;
+  wake: (() => void) | null;
+  assistant: ChatMessage | null;
+}
+
+function waitForChunk(ms: number, turn: PreviewTurn): Promise<void> {
   return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
+    if (turn.cancelled) {
+      resolve();
+      return;
+    }
+    const wake = (): void => {
+      if (turn.timer !== null) {
+        window.clearTimeout(turn.timer);
+        turn.timer = null;
+      }
+      turn.wake = null;
+      resolve();
+    };
+    turn.wake = wake;
+    turn.timer = window.setTimeout(wake, ms);
   });
 }
 
@@ -104,6 +124,7 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
   }
   let nextId = 1;
   let previewStreamDelayMs = 5;
+  const activeTurns = new Map<string, PreviewTurn>();
 
   const service: ChatService = {
     kind: "preview",
@@ -144,55 +165,85 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
         throw new Error(`Conversation "${input.conversationId}" was not found.`);
       }
       handlers.onAccepted?.();
-      const userMessage: ChatMessage = {
-        id: `preview-user-${nextId++}`,
-        conversationId: conversation.id,
-        role: "user",
-        text: input.text,
-        createdAt: FIXTURE_TIMESTAMP,
-        status: "complete",
-        attachments: input.attachments.slice(),
-      };
-      conversation.messages.push(userMessage);
+      const turn: PreviewTurn = { cancelled: false, timer: null, wake: null, assistant: null };
+      activeTurns.set(conversation.id, turn);
+      try {
+        const userMessage: ChatMessage = {
+          id: `preview-user-${nextId++}`,
+          conversationId: conversation.id,
+          role: "user",
+          text: input.text,
+          createdAt: FIXTURE_TIMESTAMP,
+          status: "complete",
+          attachments: input.attachments.slice(),
+        };
+        conversation.messages.push(userMessage);
 
-      const assistantId = `preview-assistant-${nextId++}`;
-      const assistant: ChatMessage = {
-        id: assistantId,
-        conversationId: conversation.id,
-        role: "assistant",
-        text: "",
-        createdAt: FIXTURE_TIMESTAMP,
-        status: "streaming",
-      };
-      conversation.messages.push(assistant);
+        const assistantId = `preview-assistant-${nextId++}`;
+        const assistant: ChatMessage = {
+          id: assistantId,
+          conversationId: conversation.id,
+          role: "assistant",
+          text: "",
+          createdAt: FIXTURE_TIMESTAMP,
+          status: "streaming",
+        };
+        conversation.messages.push(assistant);
+        turn.assistant = assistant;
 
-      if (input.text.trim().toLowerCase().startsWith("/fail")) {
-        const errorMessage = "Preview failure requested by /fail.";
-        assistant.status = "error";
-        assistant.error = errorMessage;
+        if (input.text.trim().toLowerCase().startsWith("/fail")) {
+          const errorMessage = "Preview failure requested by /fail.";
+          assistant.status = "error";
+          assistant.error = errorMessage;
+          conversation.updatedAt = FIXTURE_TIMESTAMP;
+          handlers.onMessage({ ...assistant });
+          handlers.onError(errorMessage);
+          handlers.onDone();
+          return;
+        }
+
+        const reply = `${PREVIEW_REPLIES}${attachmentLabel(input.attachments)}`;
+        const chunks = reply.match(/.{1,24}/gs) ?? [reply];
+        for (const chunk of chunks) {
+          await waitForChunk(previewStreamDelayMs, turn);
+          if (turn.cancelled) {
+            assistant.status = "stopped";
+            conversation.updatedAt = FIXTURE_TIMESTAMP;
+            handlers.onMessage({ ...assistant });
+            return;
+          }
+          assistant.text += chunk;
+          handlers.onMessage({ ...assistant });
+        }
+        if (turn.cancelled) {
+          assistant.status = "stopped";
+          handlers.onMessage({ ...assistant });
+          return;
+        }
+        assistant.status = "complete";
         conversation.updatedAt = FIXTURE_TIMESTAMP;
+        conversation.title = conversation.title === "New chat" ? input.text.trim().slice(0, 40) || "New chat" : conversation.title;
         handlers.onMessage({ ...assistant });
-        handlers.onError(errorMessage);
         handlers.onDone();
+      } finally {
+        if (activeTurns.get(conversation.id) === turn) {
+          activeTurns.delete(conversation.id);
+        }
+      }
+    },
+    async cancelRun(conversationId: string): Promise<void> {
+      const turn = activeTurns.get(conversationId);
+      if (turn === undefined) {
         return;
       }
-
-      const reply = `${PREVIEW_REPLIES}${attachmentLabel(input.attachments)}`;
-      const chunks = reply.match(/.{1,24}/gs) ?? [reply];
-      for (const chunk of chunks) {
-        await delay(previewStreamDelayMs);
-        assistant.text += chunk;
-        handlers.onMessage({ ...assistant });
+      turn.cancelled = true;
+      if (turn.assistant !== null) {
+        turn.assistant.status = "stopped";
       }
-      assistant.status = "complete";
-      conversation.updatedAt = FIXTURE_TIMESTAMP;
-      conversation.title = conversation.title === "New chat" ? input.text.trim().slice(0, 40) || "New chat" : conversation.title;
-      handlers.onMessage({ ...assistant });
-      handlers.onDone();
-    },
-    async cancelRun(): Promise<void> {
-      // The preview emits chunks fast enough that cancellation simply ends the
-      // UI run state; no background work persists after the turn.
+      const wake = turn.wake;
+      if (wake !== null) {
+        wake();
+      }
     },
   };
 

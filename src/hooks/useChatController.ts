@@ -18,6 +18,14 @@ import type {
 
 export type LoadState = "idle" | "loading" | "ready" | "error";
 
+interface SendFailure {
+  conversationId: string;
+  messageId: string;
+  userMessageId: string;
+  input: SendMessageInput;
+  error: string;
+}
+
 export interface ChatController {
   conversations: ConversationSummary[];
   conversationsState: LoadState;
@@ -29,18 +37,21 @@ export interface ChatController {
   sending: boolean;
   running: boolean;
   sendError: string | null;
-  hasFailedSend: boolean;
+  retryableMessageIds: string[];
   loadConversations: () => Promise<void>;
   selectConversation: (id: string) => void;
   createConversation: () => Promise<void>;
   sendMessage: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
-  retrySend: () => Promise<void>;
+  retryMessage: (messageId: string) => Promise<void>;
   cancelRun: () => Promise<void>;
   clearSendError: () => void;
 }
 
 interface ActiveRun {
   conversationId: string;
+  userMessageId: string;
+  errorMessageId: string | null;
+  accepted: boolean;
   cancelled: boolean;
   streamingMessageIds: Set<string>;
   acknowledge: (result: SendResult) => void;
@@ -73,6 +84,25 @@ function applyStoppedMessages(
   };
 }
 
+function applyFailureMessages(
+  conversation: Conversation,
+  failures: Record<string, SendFailure>,
+): Conversation {
+  let changed = false;
+  const messages = conversation.messages.map((item) => {
+    const failure = failures[item.id];
+    if (failure === undefined) {
+      return item;
+    }
+    if (item.status === "error" && item.error === failure.error) {
+      return item;
+    }
+    changed = true;
+    return { ...item, status: "error" as const, error: failure.error };
+  });
+  return changed ? { ...conversation, messages } : conversation;
+}
+
 export function useChatController(service: ChatService): ChatController {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [conversationsState, setConversationsState] = useState<LoadState>("loading");
@@ -84,27 +114,54 @@ export function useChatController(service: ChatService): ChatController {
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [failedSend, setFailedSend] = useState<SendMessageInput | null>(null);
+  const [failures, setFailures] = useState<Record<string, SendFailure>>({});
 
   const requestRef = useRef(0);
   const messageCounterRef = useRef(0);
   const mountedRef = useRef(true);
   const sendingRef = useRef(false);
   const runningRef = useRef(false);
+  const submittingRef = useRef(false);
   const conversationRef = useRef<Conversation | null>(null);
   const selectedRef = useRef<string | null>(null);
   const activeRunRef = useRef<ActiveRun | null>(null);
   const stoppedMessagesRef = useRef<Map<string, Set<string>>>(new Map());
+  const failuresRef = useRef<Record<string, SendFailure>>({});
+  const conversationCacheRef = useRef<Map<string, Conversation>>(new Map());
   conversationRef.current = conversation;
   selectedRef.current = selectedConversationId;
   sendingRef.current = sending;
   runningRef.current = running;
+  failuresRef.current = failures;
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    if (conversation !== null) {
+      conversationCacheRef.current.set(conversation.id, conversation);
+    }
+  }, [conversation]);
+
+  const registerFailure = useCallback((failure: SendFailure): void => {
+    setFailures((previous) => ({ ...previous, [failure.messageId]: failure }));
+    setConversation((previous) => {
+      if (previous === null || previous.id !== failure.conversationId) {
+        return previous;
+      }
+      return {
+        ...previous,
+        messages: previous.messages.map((item) =>
+          item.id === failure.messageId
+            ? { ...item, status: "error", error: failure.error }
+            : item,
+        ),
+      };
+    });
   }, []);
 
   const loadConversations = useCallback(async (): Promise<void> => {
@@ -139,7 +196,11 @@ export function useChatController(service: ChatService): ChatController {
       const messages = exists
         ? previous.messages.map((item) => (item.id === message.id ? message : item))
         : [...previous.messages, message];
-      return { ...previous, messages, updatedAt: message.createdAt };
+      const title =
+        previous.title === "New chat" && message.role === "user"
+          ? conversationTitleFromPrompt(message.text)
+          : previous.title;
+      return { ...previous, title, messages, updatedAt: message.createdAt };
     });
     setConversations((previous) =>
       sortConversations(
@@ -167,19 +228,27 @@ export function useChatController(service: ChatService): ChatController {
       const requestId = requestRef.current + 1;
       requestRef.current = requestId;
       setSelectedConversationId(id);
-      setConversation(null);
       setConversationState("loading");
       setConversationError(null);
       setSendError(null);
-      setFailedSend(null);
 
+      const cached = conversationCacheRef.current.get(id);
+      if (cached !== undefined) {
+        const stopped = applyStoppedMessages(cached, stoppedMessagesRef.current);
+        setConversation(applyFailureMessages(stopped, failuresRef.current));
+        setConversationState("ready");
+        return;
+      }
+
+      setConversation(null);
       const load = async (): Promise<void> => {
         try {
           const loaded = await service.getConversation(id);
           if (requestRef.current !== requestId || !mountedRef.current) {
             return;
           }
-          setConversation(applyStoppedMessages(loaded, stoppedMessagesRef.current));
+          const stopped = applyStoppedMessages(loaded, stoppedMessagesRef.current);
+          setConversation(applyFailureMessages(stopped, failuresRef.current));
           setConversationState("ready");
         } catch (error) {
           if (requestRef.current !== requestId || !mountedRef.current) {
@@ -197,7 +266,6 @@ export function useChatController(service: ChatService): ChatController {
   const createConversationInternal = useCallback(
     async (): Promise<{ conversation: Conversation | null; error: string | null }> => {
       setSendError(null);
-      setFailedSend(null);
       try {
         const created = await service.createConversation();
         if (!mountedRef.current) {
@@ -213,6 +281,7 @@ export function useChatController(service: ChatService): ChatController {
         );
         selectedRef.current = created.id;
         conversationRef.current = created;
+        conversationCacheRef.current.set(created.id, created);
         return { conversation: created, error: null };
       } catch (error) {
         const message = formatIpcError(error);
@@ -231,8 +300,8 @@ export function useChatController(service: ChatService): ChatController {
   }, [createConversationInternal]);
 
   const runSend = useCallback(
-    async (input: SendMessageInput): Promise<SendResult> => {
-      if (sendingRef.current || runningRef.current) {
+    async (input: SendMessageInput, userMessageId: string): Promise<SendResult> => {
+      if (sendingRef.current || runningRef.current || activeRunRef.current !== null) {
         return { ok: false, error: "A response is already in progress." };
       }
 
@@ -252,6 +321,9 @@ export function useChatController(service: ChatService): ChatController {
 
       const run: ActiveRun = {
         conversationId: input.conversationId,
+        userMessageId,
+        errorMessageId: null,
+        accepted: false,
         cancelled: false,
         streamingMessageIds: new Set<string>(),
         acknowledge,
@@ -262,7 +334,6 @@ export function useChatController(service: ChatService): ChatController {
       sendingRef.current = true;
       runningRef.current = true;
       setSendError(null);
-      setFailedSend(null);
       setConversation((previous) => {
         if (previous === null) {
           return previous;
@@ -279,29 +350,40 @@ export function useChatController(service: ChatService): ChatController {
 
       const handlers: ChatStreamHandlers = {
         onAccepted: () => {
-          if (!run.cancelled) {
-            acknowledge({ ok: true });
+          if (run.cancelled) {
+            return;
           }
+          run.accepted = true;
+          acknowledge({ ok: true });
         },
         onMessage: (message) => {
           if (run.cancelled) {
             return;
           }
-          if (message.status === "streaming") {
+          if (message.status === "error") {
+            run.errorMessageId = message.id;
+          } else if (message.status === "streaming") {
             run.streamingMessageIds.add(message.id);
           }
           updateConversationMessage(message);
-          acknowledge({ ok: true });
+          if (message.status !== "error") {
+            run.accepted = true;
+            acknowledge({ ok: true });
+          }
         },
         onError: (message) => {
           if (run.cancelled) {
             return;
           }
-          if (mountedRef.current) {
-            setSendError(message);
-            setFailedSend(input);
-          }
-          acknowledge({ ok: false, error: message });
+          const errorText = formatIpcError(message);
+          registerFailure({
+            conversationId: input.conversationId,
+            messageId: run.errorMessageId ?? run.userMessageId,
+            userMessageId: run.userMessageId,
+            input,
+            error: errorText,
+          });
+          acknowledge({ ok: false, error: errorText });
         },
         onDone: () => {
           if (run.cancelled || activeRunRef.current !== run) {
@@ -314,6 +396,7 @@ export function useChatController(service: ChatService): ChatController {
             sendingRef.current = false;
             runningRef.current = false;
           }
+          run.accepted = true;
           acknowledge({ ok: true });
         },
       };
@@ -325,26 +408,16 @@ export function useChatController(service: ChatService): ChatController {
             activeRunRef.current = null;
           }
           if (mountedRef.current) {
-            setSendError(message);
-            setFailedSend(input);
             setSending(false);
             setRunning(false);
             sendingRef.current = false;
             runningRef.current = false;
-            setConversation((previous) => {
-              if (previous === null || previous.id !== input.conversationId) {
-                return previous;
-              }
-              const lastUser = [...previous.messages].reverse().find((item) => item.role === "user");
-              if (lastUser === undefined) {
-                return previous;
-              }
-              return {
-                ...previous,
-                messages: previous.messages.map((item) =>
-                  item.id === lastUser.id ? { ...item, status: "error", error: message } : item,
-                ),
-              };
+            registerFailure({
+              conversationId: input.conversationId,
+              messageId: run.errorMessageId ?? run.userMessageId,
+              userMessageId: run.userMessageId,
+              input,
+              error: message,
             });
           }
           acknowledge({ ok: false, error: message });
@@ -371,6 +444,7 @@ export function useChatController(service: ChatService): ChatController {
             sendingRef.current = false;
             runningRef.current = false;
           }
+          run.accepted = true;
           acknowledge({ ok: true });
         })
         .catch((error: unknown) => {
@@ -379,89 +453,120 @@ export function useChatController(service: ChatService): ChatController {
 
       return acceptance;
     },
-    [service, updateConversationMessage],
+    [registerFailure, service, updateConversationMessage],
   );
 
   const sendMessage = useCallback(
     async (text: string, attachments: ChatAttachment[]): Promise<SendResult> => {
+      if (submittingRef.current) {
+        return { ok: false, error: "A message is already being sent." };
+      }
+      if (sendingRef.current || runningRef.current || activeRunRef.current !== null) {
+        return { ok: false, error: "A response is already in progress." };
+      }
       const trimmed = text.trim();
-      if ((trimmed.length === 0 && attachments.length === 0) || sendingRef.current || runningRef.current) {
+      if (trimmed.length === 0 && attachments.length === 0) {
         return { ok: false, error: "" };
       }
 
-      let target = conversationRef.current;
-      if (target === null || target.id !== selectedRef.current) {
-        const created = await createConversationInternal();
-        if (created.conversation === null) {
-          return { ok: false, error: created.error ?? "Unable to create a conversation." };
+      submittingRef.current = true;
+      try {
+        let target = conversationRef.current;
+        if (selectedRef.current === null) {
+          const created = await createConversationInternal();
+          if (created.conversation === null) {
+            return { ok: false, error: created.error ?? "Unable to create a conversation." };
+          }
+          target = created.conversation;
+          conversationRef.current = created.conversation;
+          selectedRef.current = created.conversation.id;
+        } else if (target === null || target.id !== selectedRef.current) {
+          const error = "Conversation is still loading. Try again when it is ready.";
+          setSendError(error);
+          return { ok: false, error };
         }
-        target = created.conversation;
-        conversationRef.current = created.conversation;
-        selectedRef.current = created.conversation.id;
-      }
 
-      const activeTarget: Conversation = target;
-      const userMessage: ChatMessage = {
-        id: `local-user-${messageCounterRef.current++}`,
-        conversationId: activeTarget.id,
-        role: "user",
-        text: trimmed,
-        createdAt: new Date().toISOString(),
-        status: "complete",
-        attachments: attachments.slice(),
-      };
-
-      setConversation((previous) => {
-        const base =
-          previous !== null && previous.id === activeTarget.id
-            ? previous
-            : { ...activeTarget, messages: [] };
-        return {
-          ...base,
-          messages: [...base.messages, userMessage],
-          updatedAt: userMessage.createdAt,
+        const activeTarget: Conversation = target;
+        const userMessage: ChatMessage = {
+          id: `local-user-${messageCounterRef.current++}`,
+          conversationId: activeTarget.id,
+          role: "user",
+          text: trimmed,
+          createdAt: new Date().toISOString(),
+          status: "complete",
+          attachments: attachments.slice(),
         };
-      });
-      setConversations((previous) =>
-        sortConversations(
-          previous.map((summary) => {
-            if (summary.id !== activeTarget.id) {
-              return summary;
-            }
-            return {
-              ...summary,
-              title:
-                summary.title === "New chat" && trimmed.length > 0
-                  ? conversationTitleFromPrompt(trimmed)
-                  : summary.title,
-              preview: messagePreview(userMessage),
-              updatedAt: userMessage.createdAt,
-            };
-          }),
-        ),
-      );
+        const nextTitle =
+          activeTarget.title === "New chat" && trimmed.length > 0
+            ? conversationTitleFromPrompt(trimmed)
+            : activeTarget.title;
 
-      return runSend({ conversationId: activeTarget.id, text: trimmed, attachments: attachments.slice() });
+        setConversation((previous) => {
+          const base =
+            previous !== null && previous.id === activeTarget.id
+              ? previous
+              : { ...activeTarget, messages: [] };
+          return {
+            ...base,
+            title: nextTitle,
+            messages: [...base.messages, userMessage],
+            updatedAt: userMessage.createdAt,
+          };
+        });
+        setConversations((previous) =>
+          sortConversations(
+            previous.map((summary) => {
+              if (summary.id !== activeTarget.id) {
+                return summary;
+              }
+              return {
+                ...summary,
+                title:
+                  summary.title === "New chat" && trimmed.length > 0
+                    ? conversationTitleFromPrompt(trimmed)
+                    : summary.title,
+                preview: messagePreview(userMessage),
+                updatedAt: userMessage.createdAt,
+              };
+            }),
+          ),
+        );
+
+        return await runSend(
+          { conversationId: activeTarget.id, text: trimmed, attachments: attachments.slice() },
+          userMessage.id,
+        );
+      } finally {
+        submittingRef.current = false;
+      }
     },
     [createConversationInternal, runSend],
   );
 
-  const retrySend = useCallback(async (): Promise<void> => {
-    if (failedSend === null) {
-      return;
-    }
-    await runSend(failedSend);
-  }, [failedSend, runSend]);
+  const retryMessage = useCallback(
+    async (messageId: string): Promise<void> => {
+      const failure = failuresRef.current[messageId];
+      if (failure === undefined || selectedRef.current !== failure.conversationId) {
+        return;
+      }
+      setFailures((previous) => {
+        const next = { ...previous };
+        delete next[messageId];
+        return next;
+      });
+      setSendError(null);
+      await runSend(failure.input, failure.userMessageId);
+    },
+    [runSend],
+  );
 
   const cancelRun = useCallback(async (): Promise<void> => {
     const run = activeRunRef.current;
-    if (run === null) {
+    if (run === null || run.cancelled) {
       return;
     }
     const conversationId = run.conversationId;
     run.cancelled = true;
-    activeRunRef.current = null;
-    run.acknowledge({ ok: true });
 
     let stoppedSet = stoppedMessagesRef.current.get(conversationId);
     if (stoppedSet === undefined) {
@@ -473,22 +578,33 @@ export function useChatController(service: ChatService): ChatController {
     }
     const stoppedForConversation = stoppedSet;
 
+    try {
+      await service.cancelRun(conversationId);
+    } catch (error) {
+      run.cancelled = false;
+      if (mountedRef.current) {
+        setSendError(formatIpcError(error));
+      }
+      return;
+    }
+
+    if (activeRunRef.current === run) {
+      activeRunRef.current = null;
+    }
+    if (!run.accepted) {
+      const error = "Stopped before the message was accepted.";
+      if (mountedRef.current) {
+        setSendError(error);
+      }
+      run.acknowledge({ ok: false, error });
+    }
+    if (!mountedRef.current) {
+      return;
+    }
     setSending(false);
     setRunning(false);
     sendingRef.current = false;
     runningRef.current = false;
-
-    try {
-      await service.cancelRun(conversationId);
-    } catch (error) {
-      if (mountedRef.current) {
-        setSendError(formatIpcError(error));
-      }
-    }
-
-    if (!mountedRef.current) {
-      return;
-    }
     setConversation((previous) => {
       if (previous === null || previous.id !== conversationId) {
         return previous;
@@ -496,9 +612,7 @@ export function useChatController(service: ChatService): ChatController {
       return {
         ...previous,
         messages: previous.messages.map((item) =>
-          item.status === "streaming" || stoppedForConversation.has(item.id)
-            ? { ...item, status: "stopped" }
-            : item,
+          stoppedForConversation.has(item.id) ? { ...item, status: "stopped" } : item,
         ),
       };
     });
@@ -506,7 +620,6 @@ export function useChatController(service: ChatService): ChatController {
 
   const clearSendError = useCallback((): void => {
     setSendError(null);
-    setFailedSend(null);
   }, []);
 
   return {
@@ -520,12 +633,12 @@ export function useChatController(service: ChatService): ChatController {
     sending,
     running,
     sendError,
-    hasFailedSend: failedSend !== null,
+    retryableMessageIds: Object.keys(failures),
     loadConversations,
     selectConversation,
     createConversation,
     sendMessage,
-    retrySend,
+    retryMessage,
     cancelRun,
     clearSendError,
   };

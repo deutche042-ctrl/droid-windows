@@ -79,4 +79,24 @@ describe("Markdown renderer", () => {
     expect(container.textContent).toContain("word word");
     expect(screen.getByText("nested")).toBeInTheDocument();
   });
+
+  it("reports code clipboard failure and clears it after a successful retry", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(<Markdown text={["```ts", "const value = 1;", "```"].join("\n")} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Copy failed");
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("handles many unmatched link delimiters without quadratic rescanning", () => {
+    const brackets = "[".repeat(40000);
+    const start = performance.now();
+    const { container } = render(<Markdown text={brackets} />);
+    expect(container.textContent).toBe(brackets);
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
 });

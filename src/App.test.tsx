@@ -461,6 +461,393 @@ describe("Droid desktop interface", () => {
     expect(screen.queryByText("Completed A")).not.toBeInTheDocument();
   });
 
+  it("moves focus into the compact drawer, traps Tab and restores focus on close", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 800 });
+    const { service } = createFakeChatService();
+    render(<App service={service} />);
+    await screen.findByText(/Host ok · v0\.1\.0/);
+
+    const opener = screen.getByRole("button", { name: "Open sidebar" });
+    opener.focus();
+    fireEvent.click(opener);
+    const sidebar = document.getElementById("conversation-sidebar");
+    expect(sidebar).not.toBeNull();
+    expect(sidebar?.contains(document.activeElement)).toBe(true);
+
+    const focusables = Array.from(
+      sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])') ?? [],
+    );
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    expect(first).toBeDefined();
+    expect(last).toBeDefined();
+    if (last !== undefined) {
+      last.focus();
+      fireEvent.keyDown(last, { key: "Tab" });
+      expect(document.activeElement).toBe(first);
+    }
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(opener).toHaveFocus());
+  });
+
+  it("follows growing assistant content only while the user is at the bottom", async () => {
+    const pending = deferred<void>();
+    let emit: ((message: ChatMessage) => void) | null = null;
+    const { service } = createFakeChatService([SAMPLE_CONVERSATION], async (input, handlers) => {
+      handlers.onAccepted?.();
+      emit = (message) => handlers.onMessage(message);
+      void input;
+      await pending.promise;
+      handlers.onDone();
+    });
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+
+    const list = document.querySelector(".message-list");
+    expect(list).toBeInstanceOf(HTMLElement);
+    if (!(list instanceof HTMLElement)) {
+      return;
+    }
+    let height = 200;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => height });
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 100 });
+    Object.defineProperty(list, "scrollTop", { configurable: true, writable: true, value: 100 });
+    fireEvent.scroll(list);
+
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Grow the reply" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(emit).not.toBeNull());
+
+    height = 400;
+    await act(async () => {
+      emit?.({
+        id: "growing-reply",
+        conversationId: "conv-alpha",
+        role: "assistant",
+        text: "First chunk",
+        createdAt: "2026-12-20T09:30:00.000Z",
+        status: "streaming",
+      });
+    });
+    await waitFor(() => expect(list.scrollTop).toBe(400));
+
+    list.scrollTop = 0;
+    fireEvent.scroll(list);
+    expect(await screen.findByRole("button", { name: "Scroll to latest" })).toBeInTheDocument();
+
+    height = 600;
+    await act(async () => {
+      emit?.({
+        id: "growing-reply",
+        conversationId: "conv-alpha",
+        role: "assistant",
+        text: "First chunk followed by much more content",
+        createdAt: "2026-12-20T09:30:01.000Z",
+        status: "streaming",
+      });
+    });
+    expect(list.scrollTop).toBe(0);
+    expect(screen.getByRole("button", { name: "Scroll to latest" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Scroll to latest" }));
+    expect(list.scrollTop).toBe(600);
+    expect(screen.queryByRole("button", { name: "Scroll to latest" })).not.toBeInTheDocument();
+    await act(async () => pending.resolve());
+  });
+
+  it("binds each Retry button to its own failed prompt", async () => {
+    const { service, state } = createFakeChatService([SAMPLE_CONVERSATION], async (input, handlers) => {
+      handlers.onAccepted?.();
+      const errorMessage = `failed ${input.text}`;
+      handlers.onMessage({
+        id: `error-${input.text}`,
+        conversationId: input.conversationId,
+        role: "assistant",
+        text: "",
+        createdAt: "2026-12-20T09:30:00.000Z",
+        status: "error",
+        error: errorMessage,
+      });
+      handlers.onError(errorMessage);
+      handlers.onDone();
+    });
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+
+    fireEvent.change(textarea, { target: { value: "/fail A" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("failed /fail A")).toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "/fail B" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("failed /fail B")).toBeInTheDocument();
+    expect(state.sendCalls.map((call) => call.text)).toEqual(["/fail A", "/fail B"]);
+
+    const retryButtons = screen.getAllByRole("button", { name: "Retry" });
+    expect(retryButtons).toHaveLength(2);
+    fireEvent.click(retryButtons[0]!);
+
+    await waitFor(() => expect(state.sendCalls).toHaveLength(3));
+    expect(state.sendCalls.map((call) => call.text)).toEqual(["/fail A", "/fail B", "/fail A"]);
+  });
+
+  it("keeps a failed submission scoped to its originating conversation", async () => {
+    const pending = deferred<void>();
+    const { service, state } = createFakeChatService(
+      [SAMPLE_CONVERSATION, SECOND_CONVERSATION],
+      async (input, handlers) => {
+        if (input.conversationId === "conv-alpha") {
+          handlers.onAccepted?.();
+          await pending.promise;
+          throw new Error("alpha failed later");
+        }
+        handlers.onAccepted?.();
+        handlers.onMessage({
+          id: "beta-reply",
+          conversationId: input.conversationId,
+          role: "assistant",
+          text: "Beta reply",
+          createdAt: "2026-12-20T09:31:00.000Z",
+          status: "complete",
+        });
+        handlers.onDone();
+      },
+    );
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    fireEvent.change(screen.getByRole("textbox", { name: "Message Droid" }), { target: { value: "Alpha prompt" } });
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Droid" }), { key: "Enter" });
+    await waitFor(() => expect(state.sendCalls).toHaveLength(1));
+
+    await selectConversation("Beta notes");
+    expect(await screen.findByRole("heading", { level: 1, name: "Beta notes" })).toBeInTheDocument();
+    await act(async () => {
+      pending.reject(new Error("alpha failed later"));
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    expect(screen.queryByText(/alpha failed later/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
+
+    await selectConversation("Alpha planning");
+    expect(await screen.findByText(/alpha failed later/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Retry/ })).toBeInTheDocument();
+  });
+
+  it("does not create another conversation while a selected conversation is loading", async () => {
+    const { service, state } = createFakeChatService([SAMPLE_CONVERSATION]);
+    const pending = deferred<Conversation>();
+    service.getConversation = vi.fn().mockReturnValue(pending.promise);
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    expect(screen.getByText("Loading conversation…")).toBeInTheDocument();
+
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Wait for load" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(await screen.findByText(/Conversation is still loading/)).toBeInTheDocument();
+    expect(state.createCalls).toBe(0);
+    expect(state.sendCalls).toHaveLength(0);
+    expect(textarea).toHaveValue("Wait for load");
+    await act(async () => pending.resolve(SAMPLE_CONVERSATION));
+  });
+
+  it("prevents concurrent initial submissions from creating duplicate conversations", async () => {
+    const creation = deferred<Conversation>();
+    const createMock = vi.fn().mockReturnValue(creation.promise);
+    const { service, state } = createFakeChatService([]);
+    service.createConversation = createMock;
+    render(<App service={service} />);
+    await screen.findByText(/Host ok · v0\.1\.0/);
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "First message" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(createMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      creation.resolve({
+        id: "new-conversation-1",
+        title: "New chat",
+        createdAt: "2026-12-20T09:32:00.000Z",
+        updatedAt: "2026-12-20T09:32:00.000Z",
+        messages: [],
+      });
+    });
+    await waitFor(() => expect(state.sendCalls).toHaveLength(1));
+    expect(createMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("synchronizes the sidebar title and heading after the first user message", async () => {
+    const { service } = createFakeChatService([], async (input, handlers) => {
+      handlers.onAccepted?.();
+      handlers.onMessage({
+        id: "title-reply",
+        conversationId: input.conversationId,
+        role: "assistant",
+        text: "Done",
+        createdAt: "2026-12-20T09:33:00.000Z",
+        status: "complete",
+      });
+      handlers.onDone();
+    });
+    render(<App service={service} />);
+    await screen.findByText(/Host ok · v0\.1\.0/);
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Plan my week" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Plan my week" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Plan my week/ })).toBeInTheDocument();
+    expect(await within(screen.getByRole("main")).findByText("Done")).toBeInTheDocument();
+  });
+
+  it("preserves the draft and attachments when stopped before acceptance", async () => {
+    const pending = deferred<void>();
+    const { service, state } = createFakeChatService([SAMPLE_CONVERSATION], async () => {
+      await pending.promise;
+    });
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    fireEvent.change(screen.getByLabelText("Choose files to attach"), {
+      target: { files: [new File(["data"], "notes.txt", { type: "text/plain" })] },
+    });
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Unaccepted draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(state.sendCalls).toHaveLength(1));
+
+    fireEvent.click(await screen.findByRole("button", { name: "Stop generating" }));
+    await waitFor(() => expect(state.cancelCalls).toContain("conv-alpha"));
+    expect(await screen.findByText(/Stopped before the message was accepted/)).toBeInTheDocument();
+    expect(textarea).toHaveValue("Unaccepted draft");
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    await act(async () => pending.resolve());
+  });
+
+  it("limits cancellation cleanup to the cancelled turn and blocks overlapping sends", async () => {
+    const pendingCancel = deferred<void>();
+    const pendingFirst = deferred<void>();
+    let streamNumber = 0;
+    const { service, state } = createFakeChatService([SAMPLE_CONVERSATION], async (input, handlers) => {
+      streamNumber += 1;
+      handlers.onAccepted?.();
+      const id = `stream-${streamNumber}`;
+      handlers.onMessage({
+        id,
+        conversationId: input.conversationId,
+        role: "assistant",
+        text: `stream ${streamNumber}`,
+        createdAt: "2026-12-20T09:34:00.000Z",
+        status: "streaming",
+      });
+      if (streamNumber === 1) {
+        await pendingFirst.promise;
+        return;
+      }
+      handlers.onMessage({
+        id,
+        conversationId: input.conversationId,
+        role: "assistant",
+        text: `stream ${streamNumber} complete`,
+        createdAt: "2026-12-20T09:34:01.000Z",
+        status: "complete",
+      });
+      handlers.onDone();
+    });
+    const cancelMock = vi.fn(() => pendingCancel.promise);
+    service.cancelRun = cancelMock;
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "First run" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("stream 1")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    await waitFor(() => expect(cancelMock).toHaveBeenCalledWith("conv-alpha"));
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeInTheDocument();
+
+    fireEvent.change(textarea, { target: { value: "Second run" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(state.sendCalls).toHaveLength(1);
+
+    await act(async () => pendingCancel.resolve());
+    await waitFor(() => expect(screen.getByText("Stopped")).toBeInTheDocument());
+    await act(async () => pendingFirst.resolve());
+
+    fireEvent.change(textarea, { target: { value: "Second run" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(state.sendCalls).toHaveLength(2));
+    expect(await screen.findByText("stream 2 complete")).toBeInTheDocument();
+    expect(screen.getAllByText("Stopped")).toHaveLength(1);
+  });
+
+  it("keeps the run tracked and reports an error when cancellation fails", async () => {
+    const pending = deferred<void>();
+    const cancelMock = vi.fn().mockRejectedValue(new Error("cancel rejected"));
+    const { service } = createFakeChatService([SAMPLE_CONVERSATION], async (input, handlers) => {
+      handlers.onAccepted?.();
+      handlers.onMessage({
+        id: "cancel-reject-stream",
+        conversationId: input.conversationId,
+        role: "assistant",
+        text: "Still running",
+        createdAt: "2026-12-20T09:35:00.000Z",
+        status: "streaming",
+      });
+      await pending.promise;
+      handlers.onMessage({
+        id: "cancel-reject-stream",
+        conversationId: input.conversationId,
+        role: "assistant",
+        text: "Still running done",
+        createdAt: "2026-12-20T09:35:01.000Z",
+        status: "complete",
+      });
+      handlers.onDone();
+    });
+    service.cancelRun = cancelMock;
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Keep tracking" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("Still running")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
+    expect(await screen.findByText("cancel rejected")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeInTheDocument();
+    await act(async () => pending.resolve());
+    expect(await screen.findByText("Still running done")).toBeInTheDocument();
+  });
+
+  it("reports clipboard failures and clears the error after a successful retry", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { service } = createFakeChatService([SAMPLE_CONVERSATION]);
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+    const assistant = await screen.findByRole("article", { name: "Droid message" });
+
+    fireEvent.click(within(assistant).getByRole("button", { name: "Copy message" }));
+    expect(await within(assistant).findByRole("alert")).toHaveTextContent("Copy failed");
+    fireEvent.click(within(assistant).getByRole("button", { name: "Copy message" }));
+    expect(await within(assistant).findByRole("button", { name: "Copied message" })).toBeInTheDocument();
+    expect(within(assistant).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("offers truthful starter prompts and labels the fixture preview", async () => {
     const previewService = createPreviewChatService();
     // The preview service is explicitly labelled and is never the default production service.

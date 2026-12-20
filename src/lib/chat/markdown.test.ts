@@ -37,6 +37,18 @@ describe("parseMarkdown", () => {
       { type: "list", ordered: true, items: [{ text: "two", depth: 0 }] },
     ]);
   });
+
+  it("preserves longer opening code fences containing shorter inner fences", () => {
+    const blocks = parseMarkdown(
+      ["````markdown", "```ts", "const value = 1;", "```", "````", "", "After the block"].join("\n"),
+    );
+    expect(blocks[0]).toEqual({
+      type: "code",
+      language: "markdown",
+      code: ["```ts", "const value = 1;", "```"].join("\n"),
+    });
+    expect(blocks[1]).toEqual({ type: "paragraph", text: "After the block" });
+  });
 });
 
 describe("chat format helpers", () => {

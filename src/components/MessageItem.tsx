@@ -42,6 +42,7 @@ function AttachmentChips({ attachments }: { attachments: ChatAttachment[] }) {
 
 export function MessageItem({ message, compact = false, onRetry }: MessageItemProps) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const isAssistant = message.role === "assistant";
   const isUser = message.role === "user";
   const isStreaming = message.status === "streaming";
@@ -59,6 +60,10 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
     void copyTextToClipboard(message.text).then((ok) => {
       if (ok) {
         setCopied(true);
+        setCopyFailed(false);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
       }
     });
   };
@@ -116,6 +121,11 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
           )}
         </div>
         <div className="message__actions">
+          {copyFailed && (
+            <span className="copy-error" role="alert">
+              Copy failed
+            </span>
+          )}
           <button
             type="button"
             className="message-action"

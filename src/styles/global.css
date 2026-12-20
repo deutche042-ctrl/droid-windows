@@ -799,10 +799,13 @@ a:focus-visible {
 .empty-chat,
 .empty-conversation {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  justify-content: safe center;
   gap: 10px;
   padding: 32px 20px;
   text-align: center;
@@ -958,13 +961,8 @@ a:focus-visible {
 
 .message__actions {
   display: flex;
+  align-items: center;
   gap: 4px;
-  opacity: 0.6;
-  transition: opacity 120ms ease;
-}
-
-.message:hover .message__actions,
-.message:focus-within .message__actions {
   opacity: 1;
 }
 
@@ -989,6 +987,11 @@ a:focus-visible {
 .message-action:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+.copy-error {
+  color: var(--danger);
+  font: 500 11px/16px var(--droid-font-ui);
 }
 
 .message__streaming {
@@ -1147,6 +1150,12 @@ a:focus-visible {
 .md-code-language {
   color: var(--muted);
   font: 500 12px/18px var(--droid-font-mono);
+}
+
+.md-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .md-code-copy {
@@ -1474,5 +1483,10 @@ a:focus-visible {
   textarea:focus-visible,
   a:focus-visible {
     outline-color: Highlight;
+  }
+
+  .composer__input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

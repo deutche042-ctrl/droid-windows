@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChatView } from "./components/ChatView";
 import { PlusIcon, RetryIcon, SidebarIcon } from "./components/Icons";
 import { Sidebar } from "./components/Sidebar";
@@ -27,6 +27,7 @@ interface AppProps {
 
 export default function App({ service: injectedService }: AppProps = {}) {
   const isCompact = useIsCompact();
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isCompact);
   const [hostState, setHostState] = useState<HostConnectionState>({ status: "connecting" });
   const [hostAttempt, setHostAttempt] = useState(0);
@@ -135,10 +136,12 @@ export default function App({ service: injectedService }: AppProps = {}) {
         onNewConversation={handleNewConversation}
         onRetryConversations={() => void controller.loadConversations()}
         hostState={hostState}
+        openerRef={menuButtonRef}
       />
       <div className={sidebarOpenClass.length > 0 ? "app-main-column app-main-column--sidebar-open" : "app-main-column"}>
         <header className="topbar">
           <button
+            ref={menuButtonRef}
             type="button"
             className="icon-button topbar__menu"
             aria-label={sidebarOpen ? "Close sidebar" : "Open sidebar"}
@@ -191,9 +194,9 @@ export default function App({ service: injectedService }: AppProps = {}) {
               running={controller.running}
               sending={controller.sending}
               sendError={controller.sendError}
-              hasFailedSend={controller.hasFailedSend}
+              retryableMessageIds={controller.retryableMessageIds}
               onSend={controller.sendMessage}
-              onRetrySend={controller.retrySend}
+              onRetryMessage={controller.retryMessage}
               onRetryConversation={handleRetryConversation}
               onCancel={controller.cancelRun}
               onClearError={controller.clearSendError}

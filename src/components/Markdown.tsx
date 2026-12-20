@@ -8,65 +8,137 @@ function isSafeHref(url: string): boolean {
   return /^https?:\/\//i.test(url) || /^mailto:/i.test(url);
 }
 
+function nextIndexArray(text: string, target: string): number[] {
+  const positions = new Array<number>(text.length + 1).fill(-1);
+  let next = -1;
+  for (let index = text.length - 1; index >= 0; index -= 1) {
+    if (text[index] === target) {
+      next = index;
+    }
+    positions[index] = next;
+  }
+  return positions;
+}
+
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|~~[^~]+~~|_[^_]+_|\[[^\]]+\]\([^)]+\))/g;
   const nodes: ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = pattern.exec(text);
+  const nextCloseBracket = nextIndexArray(text, "]");
+  const nextCloseParen = nextIndexArray(text, ")");
   let tokenIndex = 0;
+  let buffer = "";
+  let index = 0;
 
-  while (match !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+  const nextKey = (): string => `${keyPrefix}-${tokenIndex++}`;
+  const pushText = (value: string): void => {
+    buffer += value;
+  };
+  const flushText = (): void => {
+    if (buffer.length > 0) {
+      nodes.push(buffer);
+      buffer = "";
     }
-    const token = match[0];
-    const key = `${keyPrefix}-${tokenIndex++}`;
-    if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push(
-        <code key={key} className="md-inline-code">
-          {token.slice(1, -1)}
-        </code>,
-      );
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      nodes.push(<strong key={key}>{renderInline(token.slice(2, -2), key)}</strong>);
-    } else if (token.startsWith("~~") && token.endsWith("~~")) {
-      nodes.push(<del key={key}>{renderInline(token.slice(2, -2), key)}</del>);
-    } else if (token.startsWith("_") && token.endsWith("_")) {
-      nodes.push(<em key={key}>{renderInline(token.slice(1, -1), key)}</em>);
-    } else if (token.startsWith("*") && token.endsWith("*")) {
-      nodes.push(<em key={key}>{renderInline(token.slice(1, -1), key)}</em>);
-    } else if (token.startsWith("[")) {
-      const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
-      if (linkMatch !== null) {
-        const label = linkMatch[1] ?? "";
-        const href = (linkMatch[2] ?? "").trim();
-        if (isSafeHref(href)) {
-          nodes.push(
-            <a key={key} href={href} target="_blank" rel="noreferrer noopener">
-              {renderInline(label, key)}
-            </a>,
-          );
-        } else {
-          nodes.push(<Fragment key={key}>{renderInline(label, key)}</Fragment>);
-        }
-      } else {
-        nodes.push(token);
+  };
+
+  while (index < text.length) {
+    const char = text[index];
+
+    if (char === "`") {
+      const close = text.indexOf("`", index + 1);
+      if (close > index + 1) {
+        flushText();
+        nodes.push(
+          <code key={nextKey()} className="md-inline-code">
+            {text.slice(index + 1, close)}
+          </code>,
+        );
+        index = close + 1;
+        continue;
       }
-    } else {
-      nodes.push(token);
+      pushText(char);
+      index += 1;
+      continue;
     }
-    lastIndex = match.index + token.length;
-    match = pattern.exec(text);
+
+    if (char === "*" && text[index + 1] === "*") {
+      const close = text.indexOf("**", index + 2);
+      if (close > index + 2) {
+        flushText();
+        const key = nextKey();
+        nodes.push(<strong key={key}>{renderInline(text.slice(index + 2, close), key)}</strong>);
+        index = close + 2;
+        continue;
+      }
+      pushText(char);
+      index += 1;
+      continue;
+    }
+
+    if (char === "~" && text[index + 1] === "~") {
+      const close = text.indexOf("~~", index + 2);
+      if (close > index + 2) {
+        flushText();
+        const key = nextKey();
+        nodes.push(<del key={key}>{renderInline(text.slice(index + 2, close), key)}</del>);
+        index = close + 2;
+        continue;
+      }
+      pushText(char);
+      index += 1;
+      continue;
+    }
+
+    if (char === "*" || char === "_") {
+      const close = text.indexOf(char, index + 1);
+      if (close > index + 1) {
+        flushText();
+        const key = nextKey();
+        nodes.push(<em key={key}>{renderInline(text.slice(index + 1, close), key)}</em>);
+        index = close + 1;
+        continue;
+      }
+      pushText(char);
+      index += 1;
+      continue;
+    }
+
+    if (char === "[") {
+      const closeBracket = nextCloseBracket[index + 1] ?? -1;
+      if (closeBracket > index + 1 && text[closeBracket + 1] === "(") {
+        const closeParen = nextCloseParen[closeBracket + 2] ?? -1;
+        if (closeParen > closeBracket + 2) {
+          const label = text.slice(index + 1, closeBracket);
+          const href = text.slice(closeBracket + 2, closeParen).trim();
+          flushText();
+          const key = nextKey();
+          if (isSafeHref(href)) {
+            nodes.push(
+              <a key={key} href={href} target="_blank" rel="noreferrer noopener">
+                {renderInline(label, key)}
+              </a>,
+            );
+          } else {
+            nodes.push(<Fragment key={key}>{renderInline(label, key)}</Fragment>);
+          }
+          index = closeParen + 1;
+          continue;
+        }
+      }
+      pushText(char);
+      index += 1;
+      continue;
+    }
+
+    pushText(char);
+    index += 1;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
+  flushText();
   return nodes;
 }
 
 function CodeBlock({ block }: { block: Extract<MarkdownBlock, { type: "code" }> }) {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   useEffect(() => {
     if (!copied) {
@@ -82,6 +154,10 @@ function CodeBlock({ block }: { block: Extract<MarkdownBlock, { type: "code" }> 
     void copyTextToClipboard(block.code).then((ok) => {
       if (ok) {
         setCopied(true);
+        setCopyFailed(false);
+      } else {
+        setCopied(false);
+        setCopyFailed(true);
       }
     });
   };
@@ -90,9 +166,16 @@ function CodeBlock({ block }: { block: Extract<MarkdownBlock, { type: "code" }> 
     <div className="md-code-block">
       <div className="md-code-header">
         <span className="md-code-language">{label}</span>
-        <button type="button" className="md-code-copy" onClick={handleCopy} aria-label={copied ? "Copied" : "Copy code"}>
-          {copied ? "Copied" : "Copy"}
-        </button>
+        <div className="md-code-actions">
+          {copyFailed && (
+            <span className="copy-error" role="alert">
+              Copy failed
+            </span>
+          )}
+          <button type="button" className="md-code-copy" onClick={handleCopy} aria-label={copied ? "Copied" : "Copy code"}>
+            {copied ? "Copied" : "Copy"}
+          </button>
+        </div>
       </div>
       <pre className="md-code-body" tabIndex={0}>
         <code>{block.code}</code>

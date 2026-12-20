@@ -58,4 +58,38 @@ describe("chat runtime boundary", () => {
     );
     expect(errors).toContain("Preview failure requested by /fail.");
   });
+
+  it("stops preview stream updates after cancellation and keeps reloaded text stable", async () => {
+    const preview = createPreviewChatService();
+    const service = preview as ChatService & { setStreamDelay(ms: number): void };
+    service.setStreamDelay(15);
+    const created = await service.createConversation();
+    const messages: ChatMessage[] = [];
+
+    const sendPromise = service.sendMessage(
+      { conversationId: created.id, text: "stream this", attachments: [] },
+      {
+        onAccepted: () => {},
+        onMessage: (message) => messages.push(message),
+        onError: () => {},
+        onDone: () => {},
+      },
+    );
+
+    await new Promise((resolve) => window.setTimeout(resolve, 30));
+    await service.cancelRun(created.id);
+    const afterCancel = await service.getConversation(created.id);
+    const stoppedAssistant = afterCancel.messages.filter((message) => message.role === "assistant").at(-1);
+    expect(stoppedAssistant?.status).toBe("stopped");
+    const textAtCancel = stoppedAssistant?.text ?? "";
+    expect(textAtCancel.length).toBeGreaterThan(0);
+
+    await sendPromise;
+    await new Promise((resolve) => window.setTimeout(resolve, 45));
+    const reloaded = await service.getConversation(created.id);
+    const finalAssistant = reloaded.messages.filter((message) => message.role === "assistant").at(-1);
+    expect(finalAssistant?.status).toBe("stopped");
+    expect(finalAssistant?.text).toBe(textAtCancel);
+    expect(messages.length).toBeGreaterThan(0);
+  });
 });

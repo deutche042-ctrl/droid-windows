@@ -1,0 +1,25 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const css = readFileSync("src/styles/global.css", "utf8");
+
+describe("global stylesheet accessibility regressions", () => {
+  it("allows the empty chat body to shrink and scroll independently", () => {
+    const rule = /\.empty-chat,\s*\.empty-conversation\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/min-height:\s*0/);
+    expect(rule).toMatch(/overflow-y:\s*auto/);
+    expect(rule).toMatch(/justify-content:\s*safe center/);
+  });
+
+  it("keeps enabled message actions at full opacity for readable contrast", () => {
+    const rule = /\.message__actions\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/opacity:\s*1/);
+    expect(rule).not.toMatch(/opacity:\s*0\.[0-8]/);
+  });
+
+  it("restores a visible composer textarea outline in forced-colors mode", () => {
+    const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
+    const rule = /\.composer__input:focus-visible\s*\{([^}]*)\}/s.exec(forced)?.[1] ?? "";
+    expect(rule).toMatch(/outline:\s*2px solid Highlight/);
+  });
+});

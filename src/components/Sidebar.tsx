@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { DashMark } from "./DashMark";
 import { PlusIcon, RetryIcon, SearchIcon } from "./Icons";
 import { formatRelativeTime, sortConversations } from "../lib/chat/format";
@@ -23,7 +24,11 @@ interface SidebarProps {
   onNewConversation: () => void;
   onRetryConversations: () => void;
   hostState: HostConnectionState;
+  openerRef?: RefObject<HTMLElement | null>;
 }
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 function ConversationRow({
   conversation,
@@ -65,8 +70,53 @@ export function Sidebar({
   onNewConversation,
   onRetryConversations,
   hostState,
+  openerRef,
 }: SidebarProps) {
+  const sidebarRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (!isCompact || !open) {
+      return undefined;
+    }
+    const node = sidebarRef.current;
+    if (node === null) {
+      return undefined;
+    }
+    const getFocusable = (): HTMLElement[] =>
+      Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+    const first = getFocusable()[0];
+    first?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Tab") {
+        return;
+      }
+      const items = getFocusable();
+      const firstItem = items[0];
+      const lastItem = items[items.length - 1];
+      if (firstItem === undefined || lastItem === undefined) {
+        return;
+      }
+      const active = document.activeElement;
+      if (event.shiftKey && (active === firstItem || active === node)) {
+        event.preventDefault();
+        lastItem.focus();
+      } else if (!event.shiftKey && active === lastItem) {
+        event.preventDefault();
+        firstItem.focus();
+      }
+    };
+
+    node.addEventListener("keydown", handleKeyDown);
+    return () => {
+      node.removeEventListener("keydown", handleKeyDown);
+      const opener = openerRef?.current;
+      if (opener !== null && opener !== undefined) {
+        opener.focus();
+      }
+    };
+  }, [isCompact, open, openerRef]);
   const normalizedQuery = query.trim().toLowerCase();
   const visible = useMemo(() => {
     const sorted = sortConversations(conversations);
@@ -87,6 +137,7 @@ export function Sidebar({
   return (
     <aside
       id="conversation-sidebar"
+      ref={sidebarRef}
       className={open ? "sidebar sidebar--open" : "sidebar"}
       aria-label="Conversations"
       aria-hidden={!open && isCompact ? "true" : undefined}

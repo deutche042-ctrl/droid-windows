@@ -16,9 +16,9 @@ interface ChatViewProps {
   running: boolean;
   sending: boolean;
   sendError: string | null;
-  hasFailedSend: boolean;
+  retryableMessageIds: string[];
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
-  onRetrySend: () => void | Promise<void>;
+  onRetryMessage: (messageId: string) => void | Promise<void>;
   onRetryConversation: () => void;
   onCancel: () => void | Promise<void>;
   onClearError: () => void;
@@ -79,37 +79,72 @@ export function ChatView({
   running,
   sending,
   sendError,
-  hasFailedSend,
+  retryableMessageIds,
   onSend,
-  onRetrySend,
+  onRetryMessage,
   onRetryConversation,
   onCancel,
   onClearError,
 }: ChatViewProps) {
   const listRef = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
+  const followingRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const messageCount = conversation?.messages.length ?? 0;
+  const contentLength =
+    conversation?.messages.reduce((total, message) => total + message.text.length, 0) ?? 0;
+
+  useEffect(() => {
+    followingRef.current = true;
+    setShowJump(false);
+    const list = listRef.current;
+    if (list !== null) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }, [selectedConversationId]);
+
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (inner === null || typeof ResizeObserver === "undefined") {
+      return undefined;
+    }
+    const observer = new ResizeObserver(() => {
+      const list = listRef.current;
+      if (list === null) {
+        return;
+      }
+      if (followingRef.current) {
+        list.scrollTop = list.scrollHeight;
+        setShowJump(false);
+      } else {
+        setShowJump(list.scrollHeight - list.scrollTop - list.clientHeight > 160);
+      }
+    });
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [selectedConversationId, conversationState]);
 
   useEffect(() => {
     const list = listRef.current;
     if (list === null) {
       return;
     }
-    const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
-    if (distance <= 160) {
+    if (followingRef.current) {
       list.scrollTop = list.scrollHeight;
       setShowJump(false);
     } else {
-      setShowJump(true);
+      setShowJump(list.scrollHeight - list.scrollTop - list.clientHeight > 160);
     }
-  }, [messageCount, selectedConversationId]);
+  }, [contentLength, messageCount, selectedConversationId, conversationState]);
 
   const handleScroll = (): void => {
     const list = listRef.current;
     if (list === null) {
       return;
     }
-    setShowJump(list.scrollHeight - list.scrollTop - list.clientHeight > 160);
+    const distance = list.scrollHeight - list.scrollTop - list.clientHeight;
+    followingRef.current = distance <= 80;
+    setShowJump(distance > 160);
   };
 
   const scrollToLatest = (): void => {
@@ -117,6 +152,7 @@ export function ChatView({
     if (list !== null) {
       list.scrollTop = list.scrollHeight;
     }
+    followingRef.current = true;
     setShowJump(false);
   };
 
@@ -152,13 +188,17 @@ export function ChatView({
   } else {
     content = (
       <div className="message-list" ref={listRef} onScroll={handleScroll} aria-label="Messages">
-        <div className="message-list__inner">
+        <div className="message-list__inner" ref={innerRef}>
           {conversation.messages.map((message, index) => (
             <MessageItem
               key={message.id}
               message={message}
               compact={isGroupedWithPrevious(conversation.messages, index)}
-              onRetry={message.status === "error" && hasFailedSend ? () => void onRetrySend() : undefined}
+              onRetry={
+                message.status === "error" && retryableMessageIds.includes(message.id)
+                  ? () => void onRetryMessage(message.id)
+                  : undefined
+              }
             />
           ))}
         </div>
@@ -188,12 +228,6 @@ export function ChatView({
       {sendError !== null && (
         <div className="chat-error-banner" role="alert">
           <p>{sendError}</p>
-          {hasFailedSend && (
-            <button type="button" className="text-button" onClick={() => void onRetrySend()}>
-              <RetryIcon size={15} />
-              <span>Retry</span>
-            </button>
-          )}
           <button type="button" className="icon-button" aria-label="Dismiss error" onClick={onClearError}>
             <CloseIcon size={15} />
           </button>

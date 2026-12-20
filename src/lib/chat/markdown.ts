@@ -56,14 +56,16 @@ export function parseMarkdown(source: string): MarkdownBlock[] {
       continue;
     }
 
-    const fenceMatch = /^\s*```(.*)$/.exec(line);
+    const fenceMatch = /^\s*(`{3,})(.*)$/.exec(line);
     if (fenceMatch !== null) {
-      const language = (fenceMatch[1] ?? "").trim().split(/\s+/)[0] ?? "";
+      const delimiterLength = (fenceMatch[1] ?? "```").length;
+      const language = (fenceMatch[2] ?? "").trim().split(/\s+/)[0] ?? "";
       const codeLines: string[] = [];
       index += 1;
       while (index < lines.length) {
         const codeLine = lines[index] ?? "";
-        if (/^\s*```\s*$/.test(codeLine)) {
+        const closingMatch = /^\s*(`{3,})\s*$/.exec(codeLine);
+        if (closingMatch !== null && (closingMatch[1] ?? "").length >= delimiterLength) {
           index += 1;
           break;
         }
