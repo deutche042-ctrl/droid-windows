@@ -479,21 +479,39 @@ jobs:
           if ($installProcess.ExitCode -ne 0) {
             throw "Silent NSIS install failed with exit code $($installProcess.ExitCode)."
           }
-          Get-Process -Name 'Droid' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-          $candidates = @(
-            (Join-Path $env:LOCALAPPDATA 'Droid\Droid.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Programs\Droid\Droid.exe'),
-            (Join-Path $env:LOCALAPPDATA 'Programs\com.droid.windows\Droid.exe')
+          Get-Process -Name 'Droid', 'droid-windows' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          $installDirs = @(
+            (Join-Path $env:LOCALAPPDATA 'Droid'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Droid'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\com.droid.windows')
           )
-          $droidExe = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-          if (-not $droidExe) {
-            $programs = Join-Path $env:LOCALAPPDATA 'Programs'
-            if (Test-Path -LiteralPath $programs -PathType Container) {
-              $found = @(Get-ChildItem -Path $programs -Filter 'Droid.exe' -Recurse -Depth 3 -File -ErrorAction SilentlyContinue)
-              if ($found.Count -ge 1) { $droidExe = $found[0].FullName }
+          $droidExe = $null
+          foreach ($directory in $installDirs) {
+            foreach ($exeName in @('Droid.exe', 'droid-windows.exe')) {
+              $candidate = Join-Path $directory $exeName
+              if (Test-Path -LiteralPath $candidate -PathType Leaf) { $droidExe = $candidate; break }
             }
+            if ($droidExe) { break }
           }
-          if (-not $droidExe) { throw 'Installed Droid.exe was not found after silent NSIS install.' }
+          if (-not $droidExe) {
+            $found = @(
+              Get-ChildItem -Path $env:LOCALAPPDATA -Recurse -Depth 4 -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -in @('Droid.exe', 'droid-windows.exe') } |
+                Select-Object -First 5
+            )
+            if ($found.Count -ge 1) { $droidExe = $found[0].FullName }
+          }
+          if (-not $droidExe) {
+            Write-Host 'LOCALAPPDATA contents after install:'
+            Get-ChildItem -Path $env:LOCALAPPDATA -Force -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending |
+              Select-Object -First 15 |
+              ForEach-Object { Write-Host $_.FullName }
+            Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'Programs') -Recurse -Depth 4 -File -ErrorAction SilentlyContinue |
+              Select-Object -First 30 |
+              ForEach-Object { Write-Host $_.FullName }
+            throw 'Installed Droid executable was not found after silent NSIS install.'
+          }
           $installRoot = Split-Path -Parent $droidExe
           Write-Host "Installed Droid at $installRoot"
 
