@@ -18,6 +18,9 @@ function runAdapter(args, prompt, options = {}) {
   let stderr = "";
   child.stdout.on("data", (chunk) => {
     stdout += chunk.toString("utf8");
+    if (typeof options.onStdout === "function") {
+      options.onStdout(stdout, child);
+    }
   });
   child.stderr.on("data", (chunk) => {
     stderr += chunk.toString("utf8");
@@ -62,16 +65,17 @@ test("adapter translates provider errors and does not claim success", async () =
 });
 
 test("adapter cancels an in-flight Pi turn and reports cancelled", async () => {
-  const { child, done } = runAdapter([], "slow response");
-  let partialSeen = false;
-  const timer = setInterval(() => {
-    if (!partialSeen) {
-      partialSeen = true;
-      child.stdin.write(`${JSON.stringify({ type: "cancel" })}\n`);
-    }
-  }, 50);
+  let cancelSent = false;
+  const { done } = runAdapter([], "slow response", {
+    onStdout: (text, child) => {
+      if (!cancelSent && text.includes('"assistant_text"') && text.includes('"Partial"')) {
+        cancelSent = true;
+        child.stdin.write(`${JSON.stringify({ type: "cancel" })}\n`);
+      }
+    },
+  });
   const result = await done;
-  clearInterval(timer);
+  assert.ok(cancelSent);
   assert.ok(result.events.some((event) => event.type === "assistant_text" && event.text === "Partial"));
   const final = result.events[result.events.length - 1];
   assert.equal(final.type, "done");
