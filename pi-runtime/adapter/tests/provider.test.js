@@ -24,7 +24,15 @@ function runProvider(mode, config, apiKey) {
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString("utf8");
     });
+    const watchdog = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Process may already have exited.
+      }
+    }, 30000);
     child.on("close", (code) => {
+      clearTimeout(watchdog);
       let parsed = null;
       try {
         parsed = JSON.parse(stdout.trim());

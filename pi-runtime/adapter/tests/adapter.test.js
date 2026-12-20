@@ -26,7 +26,15 @@ function runAdapter(args, prompt, options = {}) {
     stderr += chunk.toString("utf8");
   });
   const done = new Promise((resolve) => {
+    const watchdog = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // Process may already have exited.
+      }
+    }, 30000);
     child.on("close", (code) => {
+      clearTimeout(watchdog);
       resolve({ code, stderr, events: parseEvents(stdout), raw: stdout });
     });
   });

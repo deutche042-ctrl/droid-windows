@@ -124,7 +124,16 @@ function handlePrompt(command) {
 }
 
 if (process.env.MOCK_PI_MODE === "close-stdin") {
-  process.stdin.destroy();
+  try {
+    process.stdin.pause();
+  } catch {
+    // stdin may already be closed.
+  }
+  try {
+    fs.closeSync(0);
+  } catch {
+    // fd 0 may already be closed.
+  }
   setInterval(() => {}, 1000);
 } else {
   let buffer = "";
