@@ -124,6 +124,8 @@ impl RuntimePaths {
     }
 }
 
+type RunControl = Arc<(Mutex<bool>, Condvar)>;
+
 struct ActiveRun {
     run_id: String,
     conversation_id: String,
@@ -131,7 +133,7 @@ struct ActiveRun {
     stdin: ChildStdin,
     tree: ProcessTree,
     cancelled: Arc<AtomicBool>,
-    control: Arc<(Mutex<bool>, Condvar)>,
+    control: RunControl,
     run_dir: PathBuf,
 }
 
@@ -1038,7 +1040,7 @@ impl PiRuntime {
         stdout: ChildStdout,
         stderr_tail: Arc<Mutex<Option<String>>>,
         cancelled: Arc<AtomicBool>,
-        control: Arc<(Mutex<bool>, Condvar)>,
+        control: RunControl,
         run_dir: PathBuf,
         handle: Option<AppHandle>,
     ) {
@@ -1257,7 +1259,7 @@ impl PiRuntime {
     }
 
     pub fn shutdown_all(&self) {
-        let mut cleanup: Option<(Arc<(Mutex<bool>, Condvar)>, PathBuf)> = None;
+        let mut cleanup: Option<(RunControl, PathBuf)> = None;
         {
             let mut inner = self.lock();
             if let Some(mut active) = inner.active.take() {

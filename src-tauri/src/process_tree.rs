@@ -137,8 +137,7 @@ impl ProcessTree {
 
     pub fn assign(&self, child: &Child) -> Result<(), String> {
         use std::os::windows::io::AsRawHandle;
-        self.job
-            .assign(child.as_raw_handle() as *mut std::ffi::c_void)
+        self.job.assign(child.as_raw_handle())
     }
 
     pub fn terminate(&self) {
@@ -185,7 +184,7 @@ mod tests {
     #[test]
     fn job_contains_grandchild_tree_and_closes_inherited_pipes() {
         let tree = ProcessTree::create().expect("job");
-        let mut child = Command::new("cmd")
+        let child = Command::new("cmd")
             .args(["/C", "start /B ping -n 30 127.0.0.1 & ping -n 30 127.0.0.1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

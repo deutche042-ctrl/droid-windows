@@ -518,13 +518,15 @@ impl ProviderStore {
         let current_origin = current
             .as_ref()
             .and_then(|record| record.credential_origin.clone());
-        if current_has_key && !new_key_supplied && !clear_key {
-            if current_origin.as_deref() != Some(new_origin.as_str()) {
-                return Err(
-                    "Enter a new API key when changing the provider origin; the saved key is bound to the previous origin."
-                        .to_string(),
-                );
-            }
+        if current_has_key
+            && !new_key_supplied
+            && !clear_key
+            && current_origin.as_deref() != Some(new_origin.as_str())
+        {
+            return Err(
+                "Enter a new API key when changing the provider origin; the saved key is bound to the previous origin."
+                    .to_string(),
+            );
         }
 
         let previous_generation = current.as_ref().map(|record| record.generation);
