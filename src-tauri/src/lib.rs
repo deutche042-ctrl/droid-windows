@@ -11,7 +11,7 @@ pub fn run() {
             lifecycle::on_setup(app)?;
             Ok(())
         })
-        .on_window_event(|window, event| lifecycle::on_window_event(window, event))
+        .on_window_event(lifecycle::on_window_event)
         .invoke_handler(tauri::generate_handler![
             ipc::app_info,
             ipc::health_check,
