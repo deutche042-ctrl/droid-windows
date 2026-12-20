@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CloseIcon, PaperclipIcon, SendIcon, StopIcon } from "./Icons";
-import type { ChatAttachment } from "../lib/chat/types";
+import type { ChatAttachment, SendResult } from "../lib/chat/types";
 
 interface ComposerProps {
-  onSend: (text: string, attachments: ChatAttachment[]) => void | Promise<void>;
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
   onCancel: () => void | Promise<void>;
   running: boolean;
   sending: boolean;
@@ -48,21 +48,36 @@ export function Composer({ onSend, onCancel, running, sending, placeholder = "Me
     return () => window.removeEventListener("keydown", handleShortcut);
   }, []);
 
-  const handleSend = (): void => {
+  const handleSend = async (): Promise<void> => {
     if (!canSend || busy) {
       return;
     }
     const text = draft.trim();
+    const submittedDraft = draft;
     const files = attachments.slice();
-    setDraft("");
-    setAttachments([]);
-    void onSend(text, files);
+    let result: SendResult;
+    try {
+      result = await onSend(text, files);
+    } catch {
+      textareaRef.current?.focus();
+      return;
+    }
+    if (!result.ok) {
+      textareaRef.current?.focus();
+      return;
+    }
+    setDraft((current) => (current === submittedDraft ? "" : current));
+    setAttachments((current) =>
+      current.length === files.length && current.every((attachment, index) => attachment.id === files[index]?.id)
+        ? []
+        : current,
+    );
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      handleSend();
+      void handleSend();
     }
   };
 
@@ -91,7 +106,7 @@ export function Composer({ onSend, onCancel, running, sending, placeholder = "Me
       className="composer"
       onSubmit={(event) => {
         event.preventDefault();
-        handleSend();
+        void handleSend();
       }}
     >
       {attachments.length > 0 && (

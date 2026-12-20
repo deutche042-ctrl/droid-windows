@@ -143,6 +143,7 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
       if (conversation === undefined) {
         throw new Error(`Conversation "${input.conversationId}" was not found.`);
       }
+      handlers.onAccepted?.();
       const userMessage: ChatMessage = {
         id: `preview-user-${nextId++}`,
         conversationId: conversation.id,

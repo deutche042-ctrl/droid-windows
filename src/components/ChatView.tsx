@@ -4,7 +4,7 @@ import { Composer } from "./Composer";
 import { DashMark } from "./DashMark";
 import { ArrowDownIcon, CloseIcon, RetryIcon } from "./Icons";
 import { MessageItem } from "./MessageItem";
-import type { ChatAttachment, ChatMessage, ChatService, Conversation } from "../lib/chat/types";
+import type { ChatAttachment, ChatMessage, ChatService, Conversation, SendResult } from "../lib/chat/types";
 import type { LoadState } from "../hooks/useChatController";
 
 interface ChatViewProps {
@@ -17,7 +17,7 @@ interface ChatViewProps {
   sending: boolean;
   sendError: string | null;
   hasFailedSend: boolean;
-  onSend: (text: string, attachments: ChatAttachment[]) => void | Promise<void>;
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
   onRetrySend: () => void | Promise<void>;
   onRetryConversation: () => void;
   onCancel: () => void | Promise<void>;
@@ -35,7 +35,7 @@ function EmptyChat({
   onSend,
 }: {
   runtimeKind: ChatService["kind"];
-  onSend: (text: string, attachments: ChatAttachment[]) => void | Promise<void>;
+  onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
 }) {
   return (
     <div className="empty-chat">

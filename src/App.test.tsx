@@ -13,7 +13,7 @@ vi.mock("./lib/ipc", async (importOriginal) => {
 
 import App from "./App";
 import { createPreviewChatService } from "./lib/chat/fixtureService";
-import type { Conversation } from "./lib/chat/types";
+import type { ChatMessage, Conversation } from "./lib/chat/types";
 import { checkHealth, getAppInfo, logFrontendEvent } from "./lib/ipc";
 import type { AppInfo, HealthStatus } from "./lib/ipc";
 import { createFakeChatService, SAMPLE_CONVERSATION, SECOND_CONVERSATION } from "./test/fakeChatService";
@@ -376,6 +376,89 @@ describe("Droid desktop interface", () => {
       expect.objectContaining({ name: "shot.png", kind: "image" }),
     ]);
     expect(await within(screen.getByRole("main")).findByText("Fixture reply.")).toBeInTheDocument();
+  });
+
+  it("preserves the composer draft and attachments when conversation creation fails", async () => {
+    const { service, state } = createFakeChatService();
+    service.createConversation = vi.fn().mockRejectedValue(new Error("conversation creation unavailable"));
+    render(<App service={service} />);
+    await screen.findByText(/Host ok · v0\.1\.0/);
+
+    fireEvent.change(screen.getByLabelText("Choose files to attach"), {
+      target: { files: [new File(["draft data"], "notes.txt", { type: "text/plain" })] },
+    });
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Keep this draft" } });
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+    expect((await screen.findAllByText(/conversation creation unavailable/)).length).toBeGreaterThan(0);
+    expect(textarea).toHaveValue("Keep this draft");
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "You message" })).not.toBeInTheDocument();
+    expect(state.sendCalls).toHaveLength(0);
+  });
+
+  it("cancels the active run conversation after switching chats", async () => {
+    const pending = deferred<void>();
+    const alphaStream: ChatMessage = {
+      id: "alpha-stream-1",
+      conversationId: "conv-alpha",
+      role: "assistant",
+      text: "Partial A",
+      createdAt: "2026-12-20T09:10:00.000Z",
+      status: "streaming",
+    };
+    const { service, conversations, state } = createFakeChatService(
+      [SAMPLE_CONVERSATION, SECOND_CONVERSATION],
+      async (input, handlers) => {
+        if (input.conversationId === "conv-alpha") {
+          handlers.onMessage(alphaStream);
+          const stored = conversations.get("conv-alpha");
+          if (stored !== undefined) {
+            stored.messages.push({ ...alphaStream });
+          }
+          await pending.promise;
+          handlers.onMessage({ ...alphaStream, status: "complete", text: "Completed A" });
+          handlers.onDone();
+          return;
+        }
+        handlers.onMessage({
+          id: "beta-reply",
+          conversationId: input.conversationId,
+          role: "assistant",
+          text: "Beta reply",
+          createdAt: "2026-12-20T09:11:00.000Z",
+          status: "complete",
+        });
+        handlers.onDone();
+      },
+    );
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /Alpha planning/ });
+    await selectConversation("Alpha planning");
+
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Run in A" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("Droid is responding…")).toBeInTheDocument();
+
+    await selectConversation("Beta notes");
+    expect(await screen.findByRole("heading", { level: 1, name: "Beta notes" })).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Stop generating" }));
+
+    await waitFor(() => expect(state.cancelCalls).toContain("conv-alpha"));
+    expect(state.cancelCalls).not.toContain("conv-beta");
+    expect(screen.queryByText("Stopped")).not.toBeInTheDocument();
+
+    await act(async () => {
+      pending.resolve();
+    });
+    await selectConversation("Alpha planning");
+
+    expect(await screen.findByText("Stopped")).toBeInTheDocument();
+    expect(screen.queryByText("Completed A")).not.toBeInTheDocument();
   });
 
   it("offers truthful starter prompts and labels the fixture preview", async () => {

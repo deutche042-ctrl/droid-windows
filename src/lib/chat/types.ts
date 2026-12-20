@@ -52,13 +52,20 @@ export interface SendMessageInput {
   attachments: ChatAttachment[];
 }
 
+/** Result returned to the composer when it submits a message. */
+export type SendResult = { ok: true } | { ok: false; error: string };
+
 /**
  * Handlers a runtime implementation calls while a turn is in progress.
  * The UI owns the optimistic user message; a runtime reports assistant
  * updates through onMessage, errors through onError, and completion through
  * onDone (a future Pi adapter may call onMessage repeatedly while streaming).
+ * onAccepted is optional: it signals that the runtime accepted the turn
+ * before any assistant output exists; otherwise the first streaming message
+ * or turn completion counts as acceptance.
  */
 export interface ChatStreamHandlers {
+  onAccepted?: () => void;
   onMessage: (message: ChatMessage) => void;
   onError: (message: string) => void;
   onDone: () => void;
