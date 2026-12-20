@@ -131,6 +131,7 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
     }
     const previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const returnFocusTarget = returnFocusRef?.current ?? null;
     const scrim = scrimRef.current;
     const parent = scrim?.parentElement ?? null;
     const inerted: HTMLElement[] = [];
@@ -183,7 +184,7 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
       for (const element of inerted) {
         element.removeAttribute("inert");
       }
-      const target = returnFocusRef?.current ?? previouslyFocused;
+      const target = returnFocusTarget ?? previouslyFocused;
       target?.focus();
     };
   }, [open, returnFocusRef]);

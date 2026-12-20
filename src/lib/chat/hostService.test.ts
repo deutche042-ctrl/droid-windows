@@ -93,11 +93,11 @@ describe("host-backed ChatService", () => {
   });
 
   it("registers the event listener before invoking chat_send_message", async () => {
-    let resolveListen: ((stop: () => void) => void) | null = null;
+    const resolvers: Array<(stop: () => void) => void> = [];
     listenMock.mockImplementation(
       () =>
         new Promise<() => void>((resolve) => {
-          resolveListen = resolve;
+          resolvers.push(resolve);
         }),
     );
     invokeMock.mockResolvedValueOnce({
@@ -114,6 +114,9 @@ describe("host-backed ChatService", () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(invokeMock).not.toHaveBeenCalled();
+    expect(resolvers).toHaveLength(1);
+    const resolveListen = resolvers[0];
+    expect(resolveListen).toBeDefined();
     resolveListen?.(unlistenMock);
     await Promise.resolve();
     await Promise.resolve();
