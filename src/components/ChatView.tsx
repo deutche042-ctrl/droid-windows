@@ -310,6 +310,7 @@ export function ChatView({
         </div>
       )}
       <Composer
+        draftKey={selectedConversationId ?? "new"}
         onSend={onSend}
         onCancel={onCancel}
         running={running}

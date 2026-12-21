@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { Composer } from "./Composer";
 import type { ChatAttachment, SendResult } from "../lib/chat/types";
 
@@ -155,5 +156,142 @@ describe("Composer", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop generating" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Message Droid")).toHaveAttribute("aria-busy", "true");
+  });
+});
+
+function renderDraftComposer(overrides: Partial<ComponentProps<typeof Composer>> = {}) {
+  const onSend = vi.fn(
+    async (text: string, attachments: ChatAttachment[]): Promise<SendResult> => {
+      void text;
+      void attachments;
+      return { ok: true };
+    },
+  );
+  const onCancel = vi.fn();
+  const props: ComponentProps<typeof Composer> = {
+    onSend,
+    onCancel,
+    running: false,
+    sending: false,
+    draftKey: "conv-a",
+    ...overrides,
+  };
+  const view = render(<Composer {...props} />);
+  return { onSend, onCancel, props, ...view };
+}
+
+describe("Composer drafts, attachments and sizing", () => {
+  it("keeps independent drafts and attachments per conversation", async () => {
+    const { rerender, props } = renderDraftComposer();
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+
+    fireEvent.change(textarea, { target: { value: "Draft for alpha" } });
+    fireEvent.change(screen.getByLabelText("Choose files to attach"), {
+      target: { files: [new File(["alpha"], "alpha.txt", { type: "text/plain" })] },
+    });
+    expect(await screen.findByText("alpha.txt")).toBeInTheDocument();
+
+    rerender(<Composer {...props} draftKey="conv-b" />);
+    expect(textarea).toHaveValue("");
+    expect(screen.queryByText("alpha.txt")).not.toBeInTheDocument();
+    fireEvent.change(textarea, { target: { value: "Draft for beta" } });
+
+    rerender(<Composer {...props} draftKey="conv-a" />);
+    expect(textarea).toHaveValue("Draft for alpha");
+    expect(screen.getByText("alpha.txt")).toBeInTheDocument();
+
+    rerender(<Composer {...props} draftKey="conv-b" />);
+    expect(textarea).toHaveValue("Draft for beta");
+  });
+
+  it("merges rapid attachment batches without dropping earlier chips", async () => {
+    renderDraftComposer();
+    const fileInput = screen.getByLabelText("Choose files to attach");
+
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["one"], "first.txt", { type: "text/plain" })] },
+    });
+    fireEvent.change(fileInput, {
+      target: { files: [new File(["two"], "second.txt", { type: "text/plain" })] },
+    });
+
+    expect(await screen.findByText("first.txt")).toBeInTheDocument();
+    expect(await screen.findByText("second.txt")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("attaches pasted and dropped files and enforces the per-message limit", async () => {
+    const onDroppedFilesConsumed = vi.fn();
+    const { rerender, props } = renderDraftComposer();
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+
+    fireEvent.paste(textarea, {
+      clipboardData: { files: [new File(["clip"], "pasted.txt", { type: "text/plain" })] },
+    });
+    expect(await screen.findByText("pasted.txt")).toBeInTheDocument();
+
+    const dropped = new File(["drop"], "dropped.txt", { type: "text/plain" });
+    rerender(
+      <Composer
+        {...props}
+        droppedFiles={[dropped]}
+        onDroppedFilesConsumed={onDroppedFilesConsumed}
+      />,
+    );
+    expect(await screen.findByText("dropped.txt")).toBeInTheDocument();
+    expect(onDroppedFilesConsumed).toHaveBeenCalled();
+
+    const many = Array.from(
+      { length: 9 },
+      (_, index) => new File(["x"], `extra-${index}.txt`, { type: "text/plain" }),
+    );
+    fireEvent.change(screen.getByLabelText("Choose files to attach"), { target: { files: many } });
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A message can include up to 10 attachments.",
+    );
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(10));
+    expect(screen.queryByText("extra-8.txt")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Attach files" })).toBeDisabled();
+  });
+
+  it("resizes the textarea at layout time, clamps growth and recomputes on window resize", () => {
+    renderDraftComposer();
+    const textarea = screen.getByRole("textbox", {
+      name: "Message Droid",
+    }) as HTMLTextAreaElement;
+    expect(textarea.style.height).toBe("52px");
+
+    let scrollHeight = 84;
+    Object.defineProperty(textarea, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    fireEvent.change(textarea, { target: { value: "two lines\nof text" } });
+    expect(textarea.style.height).toBe("84px");
+
+    scrollHeight = 260;
+    fireEvent.change(textarea, { target: { value: "lots\nof\nlines\nhere" } });
+    expect(textarea.style.height).toBe("168px");
+
+    scrollHeight = 96;
+    fireEvent(window, new Event("resize"));
+    expect(textarea.style.height).toBe("96px");
+  });
+
+  it("clears only the submitted conversation after a successful send", async () => {
+    const { onSend, rerender, props } = renderDraftComposer();
+    const textarea = screen.getByRole("textbox", { name: "Message Droid" });
+    fireEvent.change(textarea, { target: { value: "Send alpha draft" } });
+    rerender(<Composer {...props} draftKey="conv-b" />);
+    fireEvent.change(textarea, { target: { value: "Keep beta draft" } });
+    rerender(<Composer {...props} draftKey="conv-a" />);
+    expect(textarea).toHaveValue("Send alpha draft");
+
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("Send alpha draft", []));
+    await waitFor(() => expect(textarea).toHaveValue(""));
+
+    rerender(<Composer {...props} draftKey="conv-b" />);
+    expect(textarea).toHaveValue("Keep beta draft");
   });
 });

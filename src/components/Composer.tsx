@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent as ReactClipboardEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { CloseIcon, ImageIcon, PaperclipIcon, SendIcon, StopIcon } from "./Icons";
 import type { ChatAttachment, SendResult } from "../lib/chat/types";
@@ -9,9 +9,20 @@ interface ComposerProps {
   running: boolean;
   sending: boolean;
   placeholder?: string;
+  /** Key used to keep an independent draft and attachment list per conversation. */
+  draftKey?: string;
   droppedFiles?: File[];
   onDroppedFilesConsumed?: () => void;
 }
+
+interface DraftState {
+  draft: string;
+  attachments: ChatAttachment[];
+}
+
+const EMPTY_DRAFT: DraftState = { draft: "", attachments: [] };
+const COMPOSER_MIN_HEIGHT = 52;
+const COMPOSER_MAX_HEIGHT = 168;
 
 let nextAttachmentId = 0;
 
@@ -70,52 +81,107 @@ export function Composer({
   running,
   sending,
   placeholder = "Message Droid",
+  draftKey = "default",
   droppedFiles,
   onDroppedFilesConsumed,
 }: ComposerProps) {
-  const [draft, setDraft] = useState("");
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [reading, setReading] = useState(false);
+  // The ref is the synchronous source of truth so queued attachment batches
+  // and in-flight sends always observe the latest draft state; React state
+  // mirrors it for rendering.
+  const storeRef = useRef<Record<string, DraftState>>({});
+  const [store, setStore] = useState<Record<string, DraftState>>(storeRef.current);
+  const [readingCount, setReadingCount] = useState(0);
   const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const addFilesRef = useRef<(files: File[]) => Promise<void>>(async () => {});
+  const fileQueueRef = useRef<Promise<void>>(Promise.resolve());
   const busy = running || sending;
+  const reading = readingCount > 0;
 
-  const addFiles = async (incoming: File[]): Promise<void> => {
-    if (incoming.length === 0) {
-      return;
-    }
-    setAttachmentError(null);
-    setReading(true);
-    const added: ChatAttachment[] = [];
-    let error: string | null = null;
-    let total = attachments.reduce((sum, item) => sum + item.size, 0);
-    const slots = Math.max(0, MAX_ATTACHMENTS - attachments.length);
-    for (const file of incoming.slice(0, slots)) {
-      try {
-        const attachment = await fileToAttachment(file);
-        if (total + attachment.size > MAX_TOTAL_BYTES) {
-          error = "Attachments exceed the 25 MB total limit.";
-          break;
-        }
-        total += attachment.size;
-        added.push(attachment);
-      } catch (readError) {
-        error = readError instanceof Error ? readError.message : "Unable to attach file.";
+  const currentEntry = store[draftKey] ?? EMPTY_DRAFT;
+  const draft = currentEntry.draft;
+  const attachments = currentEntry.attachments;
+
+  const commitStore = useCallback((next: Record<string, DraftState>): void => {
+    storeRef.current = next;
+    setStore(next);
+  }, []);
+
+  const updateEntry = useCallback(
+    (key: string, updater: (entry: DraftState) => DraftState): void => {
+      const current = storeRef.current[key] ?? EMPTY_DRAFT;
+      const updated = updater(current);
+      if (updated === current) {
+        return;
       }
-    }
-    if (incoming.length > slots) {
-      error = `A message can include up to ${MAX_ATTACHMENTS} attachments.`;
-    }
-    if (added.length > 0) {
-      setAttachments((previous) => [...previous, ...added]);
-    }
-    if (error !== null) {
-      setAttachmentError(error);
-    }
-    setReading(false);
-  };
+      commitStore({ ...storeRef.current, [key]: updated });
+    },
+    [commitStore],
+  );
+
+  const processFiles = useCallback(
+    async (key: string, incoming: File[]): Promise<void> => {
+      if (incoming.length === 0) {
+        return;
+      }
+      setAttachmentError(null);
+      setReadingCount((count) => count + 1);
+      let error: string | null = null;
+      try {
+        const entry = storeRef.current[key] ?? EMPTY_DRAFT;
+        const slots = Math.max(0, MAX_ATTACHMENTS - entry.attachments.length);
+        if (incoming.length > slots) {
+          error = `A message can include up to ${MAX_ATTACHMENTS} attachments.`;
+        }
+        let total = entry.attachments.reduce((sum, item) => sum + item.size, 0);
+        const selected: File[] = [];
+        for (const file of incoming.slice(0, slots)) {
+          if (total + file.size > MAX_TOTAL_BYTES) {
+            error = "Attachments exceed the 25 MB total limit.";
+            break;
+          }
+          total += file.size;
+          selected.push(file);
+        }
+        const added: ChatAttachment[] = [];
+        for (const file of selected) {
+          try {
+            added.push(await fileToAttachment(file));
+          } catch (readError) {
+            error = readError instanceof Error ? readError.message : "Unable to attach file.";
+          }
+        }
+        if (added.length > 0) {
+          updateEntry(key, (current) => ({
+            ...current,
+            attachments: [...current.attachments, ...added],
+          }));
+        }
+        if (error !== null) {
+          setAttachmentError(error);
+        }
+      } finally {
+        setReadingCount((count) => Math.max(0, count - 1));
+      }
+    },
+    [updateEntry],
+  );
+
+  const addFiles = useCallback(
+    (incoming: File[]): Promise<void> => {
+      if (incoming.length === 0) {
+        return Promise.resolve();
+      }
+      // Capture the target conversation when the batch is requested and run
+      // batches one after another so limits and chips never race.
+      const key = draftKey;
+      const task = fileQueueRef.current.then(() => processFiles(key, incoming));
+      fileQueueRef.current = task.catch(() => undefined);
+      return task;
+    },
+    [draftKey, processFiles],
+  );
   addFilesRef.current = addFiles;
 
   useEffect(() => {
@@ -125,15 +191,27 @@ export function Composer({
     }
   }, [droppedFiles, onDroppedFilesConsumed]);
 
-  useEffect(() => {
+  const resizeTextarea = useCallback((): void => {
     const textarea = textareaRef.current;
     if (textarea === null) {
       return;
     }
     textarea.style.height = "auto";
-    const nextHeight = Math.min(Math.max(textarea.scrollHeight, 52), 168);
+    const nextHeight = Math.min(
+      Math.max(textarea.scrollHeight, COMPOSER_MIN_HEIGHT),
+      COMPOSER_MAX_HEIGHT,
+    );
     textarea.style.height = `${nextHeight}px`;
-  }, [draft]);
+  }, []);
+
+  useLayoutEffect(() => {
+    resizeTextarea();
+  }, [draft, draftKey, resizeTextarea]);
+
+  useEffect(() => {
+    window.addEventListener("resize", resizeTextarea);
+    return () => window.removeEventListener("resize", resizeTextarea);
+  }, [resizeTextarea]);
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent): void => {
@@ -147,12 +225,14 @@ export function Composer({
   }, []);
 
   const handleSend = async (): Promise<void> => {
-    if ((draft.trim().length === 0 && attachments.length === 0) || busy || reading) {
+    const key = draftKey;
+    const entry = storeRef.current[key] ?? EMPTY_DRAFT;
+    if ((entry.draft.trim().length === 0 && entry.attachments.length === 0) || busy || reading) {
       return;
     }
-    const text = draft.trim();
-    const submittedDraft = draft;
-    const files = attachments.slice();
+    const text = entry.draft.trim();
+    const submittedDraft = entry.draft;
+    const files = entry.attachments.slice();
     let result: SendResult;
     try {
       result = await onSend(text, files);
@@ -164,12 +244,17 @@ export function Composer({
       textareaRef.current?.focus();
       return;
     }
-    setDraft((current) => (current === submittedDraft ? "" : current));
-    setAttachments((current) =>
-      current.length === files.length && current.every((attachment, index) => attachment.id === files[index]?.id)
-        ? []
-        : current,
-    );
+    updateEntry(key, (current) => {
+      const nextDraft = current.draft === submittedDraft ? "" : current.draft;
+      const sameFiles =
+        current.attachments.length === files.length &&
+        current.attachments.every((attachment, index) => attachment.id === files[index]?.id);
+      const nextAttachments = sameFiles ? [] : current.attachments;
+      if (nextDraft === current.draft && nextAttachments === current.attachments) {
+        return current;
+      }
+      return { draft: nextDraft, attachments: nextAttachments };
+    });
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
@@ -196,7 +281,11 @@ export function Composer({
   };
 
   const removeAttachment = (id: string): void => {
-    setAttachments((previous) => previous.filter((attachment) => attachment.id !== id));
+    const key = draftKey;
+    updateEntry(key, (current) => ({
+      ...current,
+      attachments: current.attachments.filter((attachment) => attachment.id !== id),
+    }));
   };
 
   return (
@@ -272,7 +361,10 @@ export function Composer({
             ref={textareaRef}
             className="composer__input"
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              const value = event.target.value;
+              updateEntry(draftKey, (current) => ({ ...current, draft: value }));
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={placeholder}
