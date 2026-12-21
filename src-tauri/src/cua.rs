@@ -75,28 +75,57 @@ pub struct LeaseOutcome {
     pub seq: u64,
 }
 
-/// One MCP call failure. `fatal` marks transport failures that invalidate the
-/// persistent session (write error, timeout, driver exit); driver-level tool
-/// errors leave the session usable.
+/// One MCP call failure with structured metadata. `code` is a stable token,
+/// `stage` names where the failure happened (`validate`, `start`, `handshake`,
+/// `dispatch`, `response`), and `fatal` marks transport failures that
+/// invalidate the persistent session (write error, timeout, driver exit).
+/// Driver-level tool errors leave the session usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CuaCallError {
+    code: &'static str,
+    stage: &'static str,
     message: String,
     fatal: bool,
 }
 
 impl CuaCallError {
-    fn driver(message: String) -> Self {
+    fn driver(stage: &'static str, code: &'static str, message: String) -> Self {
         Self {
+            code,
+            stage,
             message,
             fatal: false,
         }
     }
 
-    fn fatal(message: String) -> Self {
+    fn fatal(stage: &'static str, code: &'static str, message: String) -> Self {
         Self {
+            code,
+            stage,
             message,
             fatal: true,
         }
     }
+
+    fn render(&self, action: Option<&str>) -> String {
+        match action {
+            Some(action) => format!(
+                "CUA error [{}] during {} (action={}): {}",
+                self.code, self.stage, action, self.message
+            ),
+            None => format!(
+                "CUA error [{}] during {}: {}",
+                self.code, self.stage, self.message
+            ),
+        }
+    }
+}
+
+/// Failure from `wait_for_response`: separates read timeouts from a driver
+/// that exited mid-call so callers can classify and count them.
+struct WaitFailure {
+    code: &'static str,
+    message: String,
 }
 
 /// A live `cua-driver mcp --legacy-mcp` child process with its stdio reader
@@ -113,24 +142,50 @@ struct CuaSession {
 }
 
 impl CuaSession {
-    fn start(mut command: Command) -> Result<Self, String> {
-        let tree = Arc::new(ProcessTree::create()?);
-        let mut child = command
-            .spawn()
-            .map_err(|_| "Could not start the CUA driver.".to_string())?;
+    fn start(command: Command) -> Result<Self, CuaCallError> {
+        Self::start_with_timeout(command, INIT_TIMEOUT)
+    }
+
+    /// Start the driver and complete the MCP handshake within
+    /// `handshake_timeout` (readiness budget, separate from the per-call
+    /// response timeout).
+    fn start_with_timeout(
+        mut command: Command,
+        handshake_timeout: Duration,
+    ) -> Result<Self, CuaCallError> {
+        let tree = match ProcessTree::create() {
+            Ok(tree) => Arc::new(tree),
+            Err(error) => return Err(CuaCallError::fatal("start", "process_tree", error)),
+        };
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                return Err(CuaCallError::fatal(
+                    "start",
+                    "spawn",
+                    format!("Could not start the CUA driver: {error}."),
+                ))
+            }
+        };
         if let Err(error) = tree.assign(&child) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(error);
+            return Err(CuaCallError::fatal("start", "job_assign", error));
         }
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "Could not open CUA driver stdin.".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "Could not open CUA driver stdout.".to_string())?;
+        let Some(stdin) = child.stdin.take() else {
+            return Err(CuaCallError::fatal(
+                "start",
+                "stdio",
+                "Could not open CUA driver stdin.".to_string(),
+            ));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            return Err(CuaCallError::fatal(
+                "start",
+                "stdio",
+                "Could not open CUA driver stdout.".to_string(),
+            ));
+        };
         let stderr = child.stderr.take();
         let (sender, receiver) = mpsc::channel::<String>();
         let reader = thread::spawn(move || {
@@ -164,11 +219,11 @@ impl CuaSession {
             next_id: 1,
             closed: false,
         };
-        session.handshake()?;
+        session.handshake(handshake_timeout)?;
         Ok(session)
     }
 
-    fn handshake(&mut self) -> Result<(), String> {
+    fn handshake(&mut self, timeout: Duration) -> Result<(), CuaCallError> {
         let initialize = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -179,36 +234,46 @@ impl CuaSession {
                 "clientInfo": { "name": "droid-windows", "version": "0.1.0" }
             }
         });
-        let write_result = write_line(self.writer_mut()?, &initialize);
+        let write_result = match self.writer.as_mut() {
+            Some(writer) => write_line(writer, &initialize),
+            None => Err("The CUA driver session is closed.".to_string()),
+        };
         if let Err(error) = write_result {
-            return Err(self.decorate(error));
+            return Err(CuaCallError::fatal("handshake", "dispatch", self.decorate(error)));
         }
-        let response = match wait_for_response(&self.receiver, 1, INIT_TIMEOUT) {
+        let response = match wait_for_response(&self.receiver, 1, timeout) {
             Ok(response) => response,
-            Err(error) => return Err(self.decorate(error)),
+            Err(error) => {
+                return Err(CuaCallError::fatal(
+                    "handshake",
+                    error.code,
+                    self.decorate(error.message),
+                ))
+            }
         };
         if let Some(error) = response.get("error") {
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("CUA driver rejected the MCP handshake.");
-            return Err(self.decorate(format!("CUA driver handshake failed: {message}")));
+            return Err(CuaCallError::fatal(
+                "handshake",
+                "rejected",
+                self.decorate(format!("CUA driver handshake failed: {message}")),
+            ));
         }
-        let notify_result = write_line(
-            self.writer_mut()?,
-            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        );
+        let notify_result = match self.writer.as_mut() {
+            Some(writer) => write_line(
+                writer,
+                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            ),
+            None => Err("The CUA driver session is closed.".to_string()),
+        };
         if let Err(error) = notify_result {
-            return Err(self.decorate(error));
+            return Err(CuaCallError::fatal("handshake", "dispatch", self.decorate(error)));
         }
         self.next_id = 2;
         Ok(())
-    }
-
-    fn writer_mut(&mut self) -> Result<&mut ChildStdin, String> {
-        self.writer
-            .as_mut()
-            .ok_or_else(|| "The CUA driver session is closed.".to_string())
     }
 
     fn decorate(&self, message: String) -> String {
@@ -237,6 +302,8 @@ impl CuaSession {
     ) -> Result<Value, CuaCallError> {
         if self.closed {
             return Err(CuaCallError::fatal(
+                "dispatch",
+                "session_closed",
                 "The CUA driver session is closed.".to_string(),
             ));
         }
@@ -248,16 +315,22 @@ impl CuaSession {
             "method": "tools/call",
             "params": { "name": action, "arguments": args }
         });
-        let write_result = match self.writer_mut() {
-            Ok(writer) => write_line(writer, &call),
-            Err(error) => Err(error),
+        let write_result = match self.writer.as_mut() {
+            Some(writer) => write_line(writer, &call),
+            None => Err("The CUA driver session is closed.".to_string()),
         };
         if let Err(error) = write_result {
-            return Err(CuaCallError::fatal(self.decorate(error)));
+            return Err(CuaCallError::fatal("dispatch", "write", self.decorate(error)));
         }
         let response = match wait_for_response(&self.receiver, id, timeout) {
             Ok(response) => response,
-            Err(error) => return Err(CuaCallError::fatal(self.decorate(error))),
+            Err(error) => {
+                return Err(CuaCallError::fatal(
+                    "response",
+                    error.code,
+                    self.decorate(error.message),
+                ))
+            }
         };
         interpret_response(response)
     }
@@ -294,6 +367,9 @@ pub struct CuaController {
     sessions_started: AtomicU64,
     session_restarts: AtomicU64,
     calls_total: AtomicU64,
+    timeouts_total: AtomicU64,
+    last_call: Mutex<Option<Value>>,
+    last_error: Mutex<Option<Value>>,
 }
 
 impl CuaController {
@@ -309,6 +385,9 @@ impl CuaController {
             sessions_started: AtomicU64::new(0),
             session_restarts: AtomicU64::new(0),
             calls_total: AtomicU64::new(0),
+            timeouts_total: AtomicU64::new(0),
+            last_call: Mutex::new(None),
+            last_error: Mutex::new(None),
         }
     }
 
@@ -443,6 +522,18 @@ impl CuaController {
                 "actions": lease.actions,
             })
         });
+        let last_call = self
+            .last_call
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or(Value::Null);
+        let last_error = self
+            .last_error
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .unwrap_or(Value::Null);
         json!({
             "available": self.available(),
             "suspended": self.suspended(),
@@ -451,9 +542,34 @@ impl CuaController {
             "sessionsStarted": self.sessions_started.load(Ordering::SeqCst),
             "restarts": self.session_restarts.load(Ordering::SeqCst),
             "calls": self.calls_total.load(Ordering::SeqCst),
+            "timeouts": self.timeouts_total.load(Ordering::SeqCst),
+            "lastCall": last_call,
+            "lastError": last_error,
             "controlSeq": self.current_control_seq(),
             "lease": lease,
         })
+    }
+
+    fn record_last_call(&self, action: &str, ok: bool, elapsed_ms: u64) {
+        if let Ok(mut slot) = self.last_call.lock() {
+            *slot = Some(json!({
+                "action": action,
+                "ok": ok,
+                "elapsedMs": elapsed_ms,
+            }));
+        }
+    }
+
+    fn record_error(&self, error: &CuaCallError, action: &str) {
+        if let Ok(mut slot) = self.last_error.lock() {
+            *slot = Some(json!({
+                "code": error.code,
+                "stage": error.stage,
+                "action": action,
+                "fatal": error.fatal,
+                "message": crate::logging::redact(&error.message),
+            }));
+        }
     }
 
     fn clear_active_tree(&self, tree: &Arc<ProcessTree>) {
@@ -490,7 +606,7 @@ impl CuaController {
             .take()
     }
 
-    fn start_session(&self, driver: &Path) -> Result<CuaSession, String> {
+    fn start_session(&self, driver: &Path) -> Result<CuaSession, CuaCallError> {
         let had_previous = self.sessions_started.load(Ordering::SeqCst) > 0;
         let mut command = driver_command(driver);
         hide_console(&mut command);
@@ -506,37 +622,70 @@ impl CuaController {
     }
 
     pub fn call_tool(&self, action: &str, args: &Value) -> Result<Value, String> {
+        let started = std::time::Instant::now();
+        match self.call_tool_inner(action, args) {
+            Ok(value) => {
+                self.record_last_call(action, true, started.elapsed().as_millis() as u64);
+                Ok(value)
+            }
+            Err(error) => {
+                if error.code == "timeout" {
+                    self.timeouts_total.fetch_add(1, Ordering::SeqCst);
+                }
+                self.record_error(&error, action);
+                self.record_last_call(action, false, started.elapsed().as_millis() as u64);
+                Err(error.render(Some(action)))
+            }
+        }
+    }
+
+    fn call_tool_inner(&self, action: &str, args: &Value) -> Result<Value, CuaCallError> {
         if !ALLOWED_ACTIONS.contains(&action) {
-            return Err(format!("Unsupported desktop-control action: {action}"));
+            return Err(CuaCallError::driver(
+                "validate",
+                "unsupported_action",
+                format!("Unsupported desktop-control action: {action}"),
+            ));
         }
         if self.suspended.load(Ordering::SeqCst) {
-            return Err(
+            return Err(CuaCallError::driver(
+                "validate",
+                "suspended",
                 "Desktop control is suspended because the user pressed Take Control. Wait for the user to return control."
                     .to_string(),
-            );
+            ));
         }
         let Some(driver) = self.driver.clone() else {
-            return Err(
+            return Err(CuaCallError::driver(
+                "validate",
+                "driver_unavailable",
                 "CUA driver is not available. Install trycua/cua cua-driver or bundle it in Droid resources."
                     .to_string(),
-            );
+            ));
         };
         let _call_guard = self
             .call_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if self.suspended.load(Ordering::SeqCst) {
-            return Err("Desktop control is suspended by Take Control.".to_string());
+            return Err(CuaCallError::driver(
+                "validate",
+                "suspended",
+                "Desktop control is suspended by Take Control.".to_string(),
+            ));
         }
         self.calls_total.fetch_add(1, Ordering::SeqCst);
 
         let mut session = match self.take_session() {
-            Some(mut existing) if existing.alive() => existing,
-            Some(existing) => {
-                // The driver exited or was terminated between calls; recover
-                // by starting a fresh owned session.
-                self.discard_session(existing);
-                self.start_session(&driver)?
+            Some(mut existing) => {
+                if existing.alive() {
+                    existing
+                } else {
+                    // The driver exited or was terminated between calls;
+                    // recover by starting a fresh owned session.
+                    self.discard_session(existing);
+                    self.start_session(&driver)?
+                }
             }
             None => self.start_session(&driver)?,
         };
@@ -552,7 +701,7 @@ impl CuaController {
             }
             Err(error) if error.fatal => {
                 self.discard_session(session);
-                Err(error.message)
+                Err(error)
             }
             Err(error) => {
                 if self.suspended.load(Ordering::SeqCst) || !session.alive() {
@@ -560,7 +709,7 @@ impl CuaController {
                 } else {
                     self.store_session(session);
                 }
-                Err(error.message)
+                Err(error)
             }
         }
     }
@@ -667,7 +816,11 @@ fn interpret_response(response: Value) -> Result<Value, CuaCallError> {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("CUA driver returned an error.");
-        return Err(CuaCallError::driver(message.to_string()));
+        return Err(CuaCallError::driver(
+            "response",
+            "driver_error",
+            message.to_string(),
+        ));
     }
     let result = response.get("result").cloned().unwrap_or(Value::Null);
     if result
@@ -688,7 +841,11 @@ fn interpret_response(response: Value) -> Result<Value, CuaCallError> {
                 })
             })
             .unwrap_or("CUA driver reported an error.");
-        return Err(CuaCallError::driver(message.to_string()));
+        return Err(CuaCallError::driver(
+            "response",
+            "driver_error",
+            message.to_string(),
+        ));
     }
     Ok(result)
 }
@@ -704,15 +861,18 @@ fn wait_for_response(
     receiver: &mpsc::Receiver<String>,
     id: u64,
     timeout: Duration,
-) -> Result<Value, String> {
+) -> Result<Value, WaitFailure> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
-            return Err(format!(
-                "Timed out waiting for the CUA driver after {}s.",
-                timeout.as_secs()
-            ));
+            return Err(WaitFailure {
+                code: "timeout",
+                message: format!(
+                    "Timed out waiting for the CUA driver after {}s.",
+                    timeout.as_secs()
+                ),
+            });
         }
         match receiver.recv_timeout(remaining.min(Duration::from_millis(200))) {
             Ok(line) => {
@@ -725,7 +885,10 @@ fn wait_for_response(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("The CUA driver exited before responding.".to_string());
+                return Err(WaitFailure {
+                    code: "disconnected",
+                    message: "The CUA driver exited before responding.".to_string(),
+                });
             }
         }
     }
@@ -822,6 +985,16 @@ mod tests {
             .call_tool("run_steps", &json!({}))
             .expect_err("batch actions must be rejected");
         assert!(unsupported.contains("Unsupported desktop-control action"));
+        assert!(unsupported.contains("[unsupported_action]"));
+        assert!(unsupported.contains("during validate"));
+        assert!(unsupported.contains("action=run_steps"));
+        let rejected = controller.status();
+        assert_eq!(rejected["lastError"]["code"], "unsupported_action");
+        assert_eq!(rejected["lastError"]["stage"], "validate");
+        assert_eq!(rejected["lastError"]["action"], "run_steps");
+        assert_eq!(rejected["lastError"]["fatal"], json!(false));
+        assert_eq!(rejected["lastCall"]["action"], "run_steps");
+        assert_eq!(rejected["lastCall"]["ok"], json!(false));
         controller.take_control();
         assert!(controller.suspended());
         let suspended = controller
@@ -834,9 +1007,17 @@ mod tests {
             .call_tool("click", &json!({}))
             .expect_err("missing driver must be reported");
         assert!(unavailable.contains("not available"));
+        assert!(unavailable.contains("[driver_unavailable]"));
+        assert!(unavailable.contains("action=click"));
         let status = controller.status();
         assert_eq!(status["sessionActive"], false);
         assert_eq!(status["suspended"], false);
+        assert_eq!(status["lastError"]["code"], "driver_unavailable");
+        assert_eq!(status["lastError"]["stage"], "validate");
+        assert_eq!(status["timeouts"], json!(0));
+        assert_eq!(status["lastCall"]["action"], "click");
+        assert_eq!(status["lastCall"]["ok"], json!(false));
+        assert!(status["lastCall"]["elapsedMs"].as_u64().is_some());
     }
 
     #[test]
@@ -861,6 +1042,8 @@ mod tests {
         let released = controller.release_task_lease("run-a").expect("released");
         assert!(released > first.seq);
         assert!(controller.lease().is_none());
+        assert_eq!(controller.status()["sessionActive"], false);
+        assert!(controller.status()["lastError"].is_null());
         let second = controller
             .acquire_task_lease("run-b", "conv-b")
             .expect("lease after release");
@@ -882,6 +1065,7 @@ mod tests {
         let took = controller.take_control();
         assert!(took > lease.seq);
         assert!(controller.lease().is_none());
+        assert_eq!(controller.status()["sessionActive"], false);
         let blocked = controller
             .acquire_task_lease("run-a", "conv-a")
             .expect_err("suspended");
@@ -1001,7 +1185,12 @@ rl.on("line", (line) => {
             .call("click", &json!({}), CALL_TIMEOUT)
             .expect_err("isError maps to error");
         assert!(!error.fatal);
+        assert_eq!(error.code, "driver_error");
+        assert_eq!(error.stage, "response");
         assert!(error.message.contains("background_occluded"));
+        assert!(error
+            .render(Some("click"))
+            .contains("CUA error [driver_error] during response (action=click)"));
         assert!(session.alive());
         let after_error = session
             .call("get_window_state", &json!({}), CALL_TIMEOUT)
@@ -1117,10 +1306,115 @@ rl.on("line", (line) => {
             .call("click", &json!({}), Duration::from_millis(300))
             .expect_err("slow call must time out");
         assert!(error.fatal);
+        assert_eq!(error.code, "timeout");
+        assert_eq!(error.stage, "response");
         assert!(error
             .message
             .contains("Timed out waiting for the CUA driver"));
         assert!(started.elapsed() >= Duration::from_millis(250));
+        let _ = std::fs::remove_dir_all(&script_dir);
+    }
+
+    #[test]
+    fn closing_session_terminates_driver_process() {
+        let script_dir = fake_script_dir("close");
+        let script = script_dir.join("fake-mcp.js");
+        let Ok(mut session) = CuaSession::start(fake_command(&script)) else {
+            let _ = std::fs::remove_dir_all(&script_dir);
+            return;
+        };
+        let _ = session
+            .call("ping", &json!({}), CALL_TIMEOUT)
+            .expect("ping");
+        assert!(session.alive());
+        session.close();
+        assert!(!session.alive());
+        assert!(session.writer.is_none());
+        let status = session.child.try_wait().expect("wait for driver exit");
+        assert!(status.is_some(), "driver process must be reaped on close");
+        // Closing twice is a no-op.
+        session.close();
+        let _ = std::fs::remove_dir_all(&script_dir);
+    }
+
+    #[test]
+    fn handshake_timeout_reports_handshake_stage_and_timeout_code() {
+        let script_dir = fake_script_dir("handshake-timeout");
+        let silent_script = script_dir.join("silent-mcp.js");
+        std::fs::write(
+            &silent_script,
+            r#"
+const readline = require("readline");
+readline.createInterface({ input: process.stdin }).on("line", () => {});
+"#,
+        )
+        .expect("write silent server");
+        let started = Instant::now();
+        let error = match CuaSession::start_with_timeout(
+            fake_command(&silent_script),
+            Duration::from_millis(300),
+        ) {
+            Ok(mut session) => {
+                session.close();
+                panic!("silent handshake must time out");
+            }
+            Err(error) if error.code == "spawn" => {
+                let _ = std::fs::remove_dir_all(&script_dir);
+                return;
+            }
+            Err(error) => error,
+        };
+        assert!(error.fatal);
+        assert_eq!(error.code, "timeout");
+        assert_eq!(error.stage, "handshake");
+        assert!(error
+            .message
+            .contains("Timed out waiting for the CUA driver"));
+        let rendered = error.render(Some("list_windows"));
+        assert!(rendered.contains("[timeout]"));
+        assert!(rendered.contains("during handshake"));
+        assert!(rendered.contains("action=list_windows"));
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        let _ = std::fs::remove_dir_all(&script_dir);
+    }
+
+    #[test]
+    fn rejected_handshake_reports_handshake_stage_and_code() {
+        let script_dir = fake_script_dir("handshake-reject");
+        let rejecting = script_dir.join("reject-mcp.js");
+        std::fs::write(
+            &rejecting,
+            r#"
+const readline = require("readline");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  let request;
+  try { request = JSON.parse(line); } catch { return; }
+  if (request && request.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: request.id,
+      error: { code: -32000, message: "nope" }
+    }) + "\n");
+  }
+});
+"#,
+        )
+        .expect("write rejecting server");
+        let error = match CuaSession::start(fake_command(&rejecting)) {
+            Ok(mut session) => {
+                session.close();
+                panic!("rejected handshake must fail");
+            }
+            Err(error) if error.code == "spawn" => {
+                let _ = std::fs::remove_dir_all(&script_dir);
+                return;
+            }
+            Err(error) => error,
+        };
+        assert!(error.fatal);
+        assert_eq!(error.code, "rejected");
+        assert_eq!(error.stage, "handshake");
+        assert!(error.message.contains("CUA driver handshake failed: nope"));
         let _ = std::fs::remove_dir_all(&script_dir);
     }
 }

@@ -16,8 +16,17 @@ export interface CuaStatus {
   sessionsStarted?: number;
   restarts?: number;
   calls?: number;
+  timeouts?: number;
   controlSeq?: number;
   lease?: { runId: string; conversationId: string; actions: number } | null;
+  lastCall?: { action: string; ok: boolean; elapsedMs: number } | null;
+  lastError?: {
+    code: string;
+    stage: string;
+    action: string;
+    fatal: boolean;
+    message: string;
+  } | null;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
