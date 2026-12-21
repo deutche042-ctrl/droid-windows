@@ -1027,7 +1027,7 @@ export function SettingsModal({
                       </div>
                       <div>
                         <dt>Settings storage</dt>
-                        <dd>{health?.status === "ready" ? "host data folder" : "host-managed"}</dd>
+                        <dd>{health?.status === "ok" ? "host data folder" : "host-managed"}</dd>
                       </div>
                       <div>
                         <dt>Log directory</dt>
