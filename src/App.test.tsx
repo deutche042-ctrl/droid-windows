@@ -93,7 +93,7 @@ function mockClipboard(): ReturnType<typeof vi.fn> {
 }
 
 async function selectConversation(title: string): Promise<void> {
-  fireEvent.click(screen.getByRole("button", { name: new RegExp(title) }));
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${title}`) }));
 }
 
 describe("Droid desktop interface", () => {
@@ -152,7 +152,7 @@ describe("Droid desktop interface", () => {
   it("loads and renders a selected conversation with messages", async () => {
     const { service } = createFakeChatService([SAMPLE_CONVERSATION, SECOND_CONVERSATION]);
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
 
     await selectConversation("Alpha planning");
 
@@ -168,7 +168,7 @@ describe("Droid desktop interface", () => {
     const pending = deferred<Conversation>();
     service.getConversation = vi.fn().mockReturnValue(pending.promise);
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
 
     await selectConversation("Alpha planning");
 
@@ -185,7 +185,7 @@ describe("Droid desktop interface", () => {
     const beta = deferred<Conversation>();
     service.getConversation = vi.fn((id: string) => (id === "conv-alpha" ? alpha.promise : beta.promise));
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
 
     await selectConversation("Alpha planning");
     await selectConversation("Beta notes");
@@ -215,7 +215,7 @@ describe("Droid desktop interface", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("conversation store unavailable");
     fireEvent.click(screen.getByRole("button", { name: /Retry/ }));
 
-    expect(await screen.findByRole("button", { name: /Alpha planning/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Alpha planning/ })).toBeInTheDocument();
     expect(calls).toBe(2);
   });
 
@@ -280,7 +280,7 @@ describe("Droid desktop interface", () => {
       handlers.onDone();
     });
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
 
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
@@ -310,7 +310,7 @@ describe("Droid desktop interface", () => {
     const writeText = mockClipboard();
     const { service } = createFakeChatService([SAMPLE_CONVERSATION]);
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     const assistant = await screen.findByRole("article", { name: "Droid message" });
 
@@ -336,7 +336,7 @@ describe("Droid desktop interface", () => {
       await pending.promise;
     });
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
 
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
@@ -369,7 +369,7 @@ describe("Droid desktop interface", () => {
       handlers.onDone();
     });
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
 
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
@@ -388,7 +388,7 @@ describe("Droid desktop interface", () => {
   it("adds, removes and submits file attachments from the composer", async () => {
     const { service, state } = createFakeChatService([SAMPLE_CONVERSATION]);
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
 
     const fileInput = screen.getByLabelText("Choose files to attach");
@@ -469,7 +469,7 @@ describe("Droid desktop interface", () => {
       },
     );
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
 
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
@@ -554,7 +554,7 @@ describe("Droid desktop interface", () => {
       handlers.onDone();
     });
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     await screen.findByRole("article", { name: "Droid message" });
 
@@ -628,7 +628,7 @@ describe("Droid desktop interface", () => {
       handlers.onDone();
     });
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
 
@@ -672,7 +672,7 @@ describe("Droid desktop interface", () => {
       },
     );
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     fireEvent.change(screen.getByRole("textbox", { name: "Message Droid" }), { target: { value: "Alpha prompt" } });
     fireEvent.keyDown(screen.getByRole("textbox", { name: "Message Droid" }), { key: "Enter" });
@@ -697,7 +697,7 @@ describe("Droid desktop interface", () => {
     const pending = deferred<Conversation>();
     service.getConversation = vi.fn().mockReturnValue(pending.promise);
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     expect(screen.getByText("Loading conversation…")).toBeInTheDocument();
 
@@ -758,7 +758,7 @@ describe("Droid desktop interface", () => {
     fireEvent.keyDown(textarea, { key: "Enter" });
 
     expect(await screen.findByRole("heading", { level: 1, name: "Plan my week" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Plan my week/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Plan my week/ })).toBeInTheDocument();
     expect(await within(screen.getByRole("main")).findByText("Done")).toBeInTheDocument();
   });
 
@@ -768,7 +768,7 @@ describe("Droid desktop interface", () => {
       await pending.promise;
     });
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     fireEvent.change(screen.getByLabelText("Choose files to attach"), {
       target: { files: [new File(["data"], "notes.txt", { type: "text/plain" })] },
@@ -820,7 +820,7 @@ describe("Droid desktop interface", () => {
     const cancelMock = vi.fn(() => pendingCancel.promise);
     service.cancelRun = cancelMock;
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     const main = screen.getByRole("main");
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
@@ -873,7 +873,7 @@ describe("Droid desktop interface", () => {
     });
     service.cancelRun = cancelMock;
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     const main = screen.getByRole("main");
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
@@ -893,7 +893,7 @@ describe("Droid desktop interface", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     const { service } = createFakeChatService([SAMPLE_CONVERSATION]);
     render(<App service={service} />);
-    await screen.findByRole("button", { name: /Alpha planning/ });
+    await screen.findByRole("button", { name: /^Alpha planning/ });
     await selectConversation("Alpha planning");
     const assistant = await screen.findByRole("article", { name: "Droid message" });
 
@@ -904,13 +904,108 @@ describe("Droid desktop interface", () => {
     expect(within(assistant).queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("renames the active conversation from the row menu and syncs the header and sidebar", async () => {
+    const { service, conversations } = createFakeChatService([
+      SAMPLE_CONVERSATION,
+      SECOND_CONVERSATION,
+    ]);
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /^Alpha planning/ });
+    await selectConversation("Alpha planning");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Alpha planning" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Alpha planning" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+    const input = await screen.findByRole("textbox", { name: "Conversation title" });
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: "  Quarterly   plan  " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    await waitFor(() => expect(conversations.get("conv-alpha")?.title).toBe("Quarterly plan"));
+    expect(conversations.get("conv-alpha")?.named).toBe(true);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Quarterly plan" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Quarterly plan/ })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Actions for Quarterly plan" })).toHaveFocus(),
+    );
+  });
+
+  it("pins, archives, unarchives and deletes conversations with safe selection fallback", async () => {
+    const { service, conversations } = createFakeChatService([
+      SAMPLE_CONVERSATION,
+      SECOND_CONVERSATION,
+    ]);
+    render(<App service={service} />);
+    await screen.findByRole("button", { name: /^Alpha planning/ });
+    await selectConversation("Beta notes");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Beta notes" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Beta notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pin" }));
+    await waitFor(() => {
+      expect(conversations.get("conv-beta")?.pinned).toBe(true);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Beta notes" }));
+    expect(await screen.findByRole("menuitem", { name: "Unpin" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Beta notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    await waitFor(() => {
+      expect(conversations.get("conv-beta")?.archived).toBe(true);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+    expect(conversations.get("conv-beta")?.pinned).toBeUndefined();
+    expect(screen.queryByRole("button", { name: /^Beta notes/ })).not.toBeInTheDocument();
+    const archivedToggle = screen.getByRole("button", { name: /Archived/ });
+    expect(archivedToggle).toHaveAttribute("aria-expanded", "false");
+    expect(archivedToggle).toHaveTextContent("1");
+    fireEvent.click(archivedToggle);
+    expect(await screen.findByRole("button", { name: /^Beta notes/ })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Beta notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Unarchive" }));
+    await waitFor(() => {
+      expect(conversations.get("conv-beta")?.archived).toBe(false);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+    expect(await screen.findByRole("button", { name: /^Beta notes/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Archived/ })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Beta notes" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Confirm delete conversation",
+    });
+    expect(within(dialog).getByText("Delete this chat permanently?")).toBeInTheDocument();
+    expect(conversations.has("conv-beta")).toBe(true);
+    fireEvent.click(within(dialog).getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() => {
+      expect(conversations.has("conv-beta")).toBe(false);
+      expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    });
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Alpha planning" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Alpha planning/ })).toBeInTheDocument();
+  });
+
   it("offers truthful starter prompts and labels the fixture preview", async () => {
     const previewService = createPreviewChatService();
     // The preview service is explicitly labelled and is never the default production service.
     render(<App service={previewService} />);
 
     expect(await screen.findByText(/Fixture preview/)).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: /Plan the Windows workspace/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Plan the Windows workspace/ })).toBeInTheDocument();
     await selectConversation("Plan the Windows workspace");
     expect(await screen.findByText("fixture preview", { selector: "strong" })).toBeInTheDocument();
   });

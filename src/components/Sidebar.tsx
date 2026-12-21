@@ -95,6 +95,7 @@ export function Sidebar({
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renamePendingRef = useRef(false);
   const renameCancelRef = useRef(false);
+  const restoreTriggerRef = useRef<string | null>(null);
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<RowMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -197,6 +198,14 @@ export function Sidebar({
 
   useEffect(() => {
     if (renamingId === null) {
+      const restoreId = restoreTriggerRef.current;
+      if (restoreId === null) {
+        return;
+      }
+      restoreTriggerRef.current = null;
+      sidebarRef.current
+        ?.querySelector<HTMLElement>(`[data-conversation-menu-trigger="${restoreId}"]`)
+        ?.focus();
       return;
     }
     const input = renameInputRef.current;
@@ -225,15 +234,18 @@ export function Sidebar({
   const pinned = activeConversations.filter((conversation) => conversation.pinned === true);
   const recent = activeConversations.filter((conversation) => conversation.pinned !== true);
 
+  const focusRowTrigger = (conversationId: string): void => {
+    sidebarRef.current
+      ?.querySelector<HTMLElement>(`[data-conversation-menu-trigger="${conversationId}"]`)
+      ?.focus();
+  };
+
   const closeMenu = (restoreFocus: boolean): void => {
     const id = menu?.conversationId ?? null;
     setMenu(null);
     setActionError(null);
     if (restoreFocus && id !== null) {
-      const trigger = sidebarRef.current?.querySelector<HTMLElement>(
-        `[data-conversation-menu-trigger="${id}"]`,
-      );
-      trigger?.focus();
+      focusRowTrigger(id);
     }
   };
 
@@ -260,7 +272,10 @@ export function Sidebar({
     setRenamingId(conversation.id);
   };
 
-  const commitRename = async (conversation: ConversationSummary): Promise<void> => {
+  const commitRename = async (
+    conversation: ConversationSummary,
+    restoreFocus: boolean,
+  ): Promise<void> => {
     if (renamePendingRef.current) {
       return;
     }
@@ -270,6 +285,9 @@ export function Sidebar({
       return;
     }
     if (value === conversation.title) {
+      if (restoreFocus) {
+        restoreTriggerRef.current = conversation.id;
+      }
       setRenamingId(null);
       setActionError(null);
       return;
@@ -281,6 +299,9 @@ export function Sidebar({
         setActionError(result.error);
         return;
       }
+      if (restoreFocus) {
+        restoreTriggerRef.current = conversation.id;
+      }
       setRenamingId(null);
       setActionError(null);
     } finally {
@@ -289,6 +310,7 @@ export function Sidebar({
   };
 
   const runMenuAction = async (action: () => Promise<ChatActionResult>): Promise<void> => {
+    const conversationId = menu?.conversationId ?? null;
     setActionError(null);
     const result = await action();
     if (!result.ok) {
@@ -296,6 +318,9 @@ export function Sidebar({
       return;
     }
     setMenu(null);
+    if (conversationId !== null) {
+      focusRowTrigger(conversationId);
+    }
   };
 
   const menuConversation =
@@ -325,17 +350,14 @@ export function Sidebar({
               onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  void commitRename(conversation);
+                  void commitRename(conversation, true);
                 } else if (event.key === "Escape") {
                   event.preventDefault();
                   event.stopPropagation();
                   renameCancelRef.current = true;
+                  restoreTriggerRef.current = conversation.id;
                   setRenamingId(null);
                   setActionError(null);
-                  const trigger = sidebarRef.current?.querySelector<HTMLElement>(
-                    `[data-conversation-menu-trigger="${conversation.id}"]`,
-                  );
-                  trigger?.focus();
                 }
               }}
               onBlur={() => {
@@ -344,7 +366,7 @@ export function Sidebar({
                   return;
                 }
                 if (renamingId === conversation.id) {
-                  void commitRename(conversation);
+                  void commitRename(conversation, false);
                 }
               }}
             />
