@@ -369,7 +369,18 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 - **Local static/asset inspection (not a build):** `python scripts/generate-brand-icons.py --check` passed;
   Pillow inspection confirmed master 1024×1024 RGBA opaque full-bleed, resized PNGs matching master,
   ICO entries equal 32×32/original master 256 payload and 32-bit RGBA; `git diff --check` clean.
-- **Coverage:** hosted `windows-2025` CI result pending on push; no local builds/tests/typecheck/lint ran.
+- **Coverage:** hosted `windows-2025` CI run `50766942433`
+  (https://github.com/deutche042-ctrl/droid-windows/actions/runs/50766942433, run #81, commit
+  `a9950d19b8db10dd9e51344491e04bab067dc5db`) completed with conclusion `success` in 9m 8s: repository
+  checks, Pi adapter protocol tests, frontend lint/typecheck/Vitest and production build, security/dependency
+  checks, Rust fmt/Clippy/tests, and the Windows NSIS installer build (including the new icon resource pixel
+  verification on setup EXE, installed EXE, uninstaller and Start Menu/Desktop shortcuts) all passed.
+  Artifact `droid-windows-x64-nsis` is reported as 41.7 MB with GitHub artifact digest
+  `sha256:d0769ebf87b58a1dd8b6faa17b4cabc50d5daab2b9fb2a56a1903601babc6525`; the installer checksum
+  (`artifacts/SHA256SUMS.txt`) was verified inside the successful Windows job. The first hosted run
+  `50765311184` (commit `04cbace`) passed every job except the icon check, which exposed that Tauri 2.9+
+  leaves the NSIS uninstaller on its default icon unless `uninstallerIcon` is set; `a9950d1` added explicit
+  `installerIcon`/`uninstallerIcon` entries and re-ran green. No local builds/tests/typecheck/lint ran.
 - **Unverified / manual Windows acceptance required:** interactive launch/Home/New tab/New session animation
   (Tests A–C), minimize/restore/navigation/session-switch/restart lifecycle (Test D), and actual shell/EXE/
   setup/installed shortcut/Start Menu/taskbar/native window/uninstaller icon appearance (Test E), including
