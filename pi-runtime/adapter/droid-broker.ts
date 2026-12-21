@@ -24,7 +24,7 @@ async function callBroker(tool, args) {
       signal: AbortSignal.timeout(240000),
     });
   } catch (error) {
-    throw new Error(`Droid broker request failed: ${error && error.message ? error.message : "network error"}`);
+    throw new Error(`Droid broker request failed: ${error && error.message ? error.message : "network error"}`, { cause: error });
   }
   let payload;
   try {

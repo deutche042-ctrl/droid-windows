@@ -16,12 +16,10 @@ import { checkHealth, formatIpcError, getAppInfo, logFrontendEvent } from "./lib
 import type { FrontendLogLevel } from "./lib/ipc";
 import { getRuntimeStatus, type RuntimeStatus } from "./lib/providers";
 import {
-  DEFAULT_SETTINGS,
   getSettings,
   respondApproval,
   resumeControl,
   takeControl,
-  type AppSettings,
 } from "./lib/settings";
 import { setThemePreference } from "./lib/theme";
 
@@ -54,7 +52,6 @@ export default function App({ service: injectedService }: AppProps = {}) {
   const [hostAttempt, setHostAttempt] = useState(0);
   const [providerOpen, setProviderOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
@@ -74,7 +71,6 @@ export default function App({ service: injectedService }: AppProps = {}) {
         if (!active) {
           return;
         }
-        setSettings(loaded);
         setThemePreference(loaded.theme);
       })
       .catch(() => {
@@ -306,7 +302,6 @@ export default function App({ service: injectedService }: AppProps = {}) {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={(saved) => {
-          setSettings(saved);
           setThemePreference(saved.theme);
         }}
         onOpenProvider={() => setProviderOpen(true)}

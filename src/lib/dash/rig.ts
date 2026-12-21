@@ -407,7 +407,6 @@ export class DashRig {
   private beatFeel: Feel = FEELS.idle;
   private beatFor = 0;
   private sayFor = 0;
-  private level: () => number = () => 0;
   private moves: Move[] = [];
   private nextBlink = 1.2 + Math.random() * 2.4;
   private blinkT = -1;
@@ -424,7 +423,6 @@ export class DashRig {
   gWave = 0;
   callE = 0;
   hop = 0;
-  private hopV = 0;
 
   readonly open: Spring;
   readonly smile: Spring;
@@ -496,10 +494,6 @@ export class DashRig {
     if (feel !== FEELS.idle) {
       this.snapToTargets(this.effectiveFeel());
     }
-  }
-
-  setLevel(provider: () => number): void {
-    this.level = provider;
   }
 
   get feel(): Feel {
@@ -650,7 +644,6 @@ export class DashRig {
     for (const spring of this.all) {
       spring.step(dt);
     }
-    this.hopV = dt > 0 ? (lift - lift0) / dt : 0;
     this.hop = lift;
     if (!this.calm) {
       return true;
