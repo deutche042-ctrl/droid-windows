@@ -6,20 +6,32 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { invoke } from "@tauri-apps/api/core";
 import {
+  APPEARANCE_PRESETS,
+  DEFAULT_APPEARANCE,
   DEFAULT_SETTINGS,
+  SETTINGS_SCHEMA_VERSION,
+  applyAppearancePreset,
   getCuaStatus,
   getSettings,
+  normalizeSettings,
   respondApproval,
   resumeControl,
   saveSettings,
   takeControl,
+  validateSettings,
   type AppSettings,
 } from "./settings";
 
 const invokeMock = vi.mocked(invoke);
 
 const sampleSettings: AppSettings = {
-  theme: "dark",
+  schemaVersion: SETTINGS_SCHEMA_VERSION,
+  appearance: {
+    ...DEFAULT_APPEARANCE,
+    theme: "dark",
+    palette: "oled",
+    animationSpeed: 1.5,
+  },
   permissionMode: "full_access",
   workspaceRoots: ["C:\\Projects"],
   defaultThinkingLevel: "medium",
@@ -31,9 +43,34 @@ describe("settings bridge", () => {
     vi.resetAllMocks();
   });
 
-  it("defaults to system theme and Ask permission mode", () => {
+  it("defaults to system theme, v2 schema and Ask permission mode", () => {
     expect(DEFAULT_SETTINGS).toEqual({
-      theme: "system",
+      schemaVersion: 2,
+      appearance: {
+        theme: "system",
+        palette: "periwinkle",
+        customAccent: "#5A5FD6",
+        material: "glass",
+        animationStyle: "gentle",
+        animationIntensity: "balanced",
+        animationSpeed: 1,
+        reducedMotion: false,
+        followSystemMotion: true,
+        density: "comfortable",
+        sidebarWidth: 264,
+        spacingScale: 1,
+        openSidebarOnLaunch: true,
+        typographyFamily: "system",
+        typographySize: 15,
+        typographyWeight: 400,
+        enableBlur: true,
+        enableTransparency: true,
+        enableGlow: true,
+        enableShadows: true,
+        enableRefraction: false,
+        enableHighlights: true,
+        alwaysShowFocus: false,
+      },
       permissionMode: "ask",
       workspaceRoots: [],
       defaultThinkingLevel: "off",
@@ -41,7 +78,53 @@ describe("settings bridge", () => {
     });
   });
 
-  it("loads and saves settings through the host commands", async () => {
+  it("migrates legacy v1 flat settings and clamps invalid appearance values", async () => {
+    invokeMock.mockResolvedValueOnce({
+      theme: "light",
+      permissionMode: "full_access",
+      workspaceRoots: ["C:\\Projects"],
+      defaultThinkingLevel: "medium",
+      includeAttachmentText: false,
+    });
+    const loaded = await getSettings();
+    expect(loaded.schemaVersion).toBe(2);
+    expect(loaded.appearance.theme).toBe("light");
+    expect(loaded.permissionMode).toBe("full_access");
+    expect(loaded.workspaceRoots).toEqual(["C:\\Projects"]);
+
+    const normalized = normalizeSettings({
+      schemaVersion: 1,
+      appearance: { theme: "neon", sidebarWidth: 9999, animationSpeed: -5, customAccent: "nope" },
+    });
+    expect(normalized.appearance.theme).toBe("system");
+    expect(normalized.appearance.sidebarWidth).toBe(360);
+    expect(normalized.appearance.animationSpeed).toBe(0.5);
+    expect(normalized.appearance.customAccent).toBe("#5A5FD6");
+    expect(validateSettings(normalized)).toEqual([]);
+  });
+
+  it("applies appearance presets as editable starting values without locking controls", () => {
+    const calm = APPEARANCE_PRESETS.find((preset) => preset.id === "calm");
+    expect(calm).toBeDefined();
+    const applied = applyAppearancePreset(
+      { ...DEFAULT_APPEARANCE, theme: "light", customAccent: "#123456", typographySize: 18 },
+      "calm",
+    );
+    expect(applied.material).toBe("solid");
+    expect(applied.reducedMotion).toBe(true);
+    expect(applied.followSystemMotion).toBe(false);
+    expect(applied.enableBlur).toBe(false);
+    // Values outside the preset stay untouched and can be edited afterwards.
+    expect(applied.theme).toBe("light");
+    expect(applied.customAccent).toBe("#123456");
+    expect(applied.typographySize).toBe(18);
+    const edited = { ...applied, material: "acrylic" as const, animationSpeed: 1.75 };
+    expect(edited.material).toBe("acrylic");
+    expect(edited.animationSpeed).toBe(1.75);
+    expect(validateSettings({ ...DEFAULT_SETTINGS, appearance: edited })).toEqual([]);
+  });
+
+  it("loads and saves normalized settings through the host commands", async () => {
     invokeMock.mockResolvedValueOnce(sampleSettings);
     await expect(getSettings()).resolves.toEqual(sampleSettings);
     expect(invokeMock).toHaveBeenLastCalledWith("settings_get");
@@ -49,6 +132,15 @@ describe("settings bridge", () => {
     invokeMock.mockResolvedValueOnce(sampleSettings);
     await expect(saveSettings(sampleSettings)).resolves.toEqual(sampleSettings);
     expect(invokeMock).toHaveBeenLastCalledWith("settings_save", { settings: sampleSettings });
+  });
+
+  it("rejects invalid settings before invoking the host", async () => {
+    const invalid: AppSettings = {
+      ...sampleSettings,
+      appearance: { ...sampleSettings.appearance, sidebarWidth: 120 },
+    };
+    await expect(saveSettings(invalid)).rejects.toThrow(/Sidebar width/);
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it("responds to approvals and controls desktop takeover through the host", async () => {

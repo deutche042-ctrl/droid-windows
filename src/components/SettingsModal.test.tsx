@@ -96,11 +96,57 @@ describe("SettingsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
     await waitFor(() => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
     expect(saveSettingsMock.mock.calls[0]?.[0]).toMatchObject({
-      theme: "dark",
+      schemaVersion: 2,
+      appearance: { theme: "dark" },
       permissionMode: "full_access",
     });
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
     expect(await screen.findByRole("status")).toHaveTextContent("Settings saved.");
+  });
+
+  it("applies editable appearance presets, tracks unsaved changes and resets defaults", async () => {
+    renderModal();
+    await screen.findByRole("radio", { name: "System" });
+    expect(screen.getByText("Schema v2")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Balanced/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    const calmPreset = screen.getByRole("button", { name: /Calm/ });
+    fireEvent.click(calmPreset);
+    expect(calmPreset).toHaveAttribute("aria-pressed", "true");
+    const reduceMotion = screen.getByRole("checkbox", { name: /Reduce motion in Droid/ });
+    expect(reduceMotion).toBeChecked();
+    expect(reduceMotion).not.toBeDisabled();
+    const material = screen.getByLabelText("Material");
+    expect(material).toHaveValue("solid");
+
+    // A preset is only a starting point: editing any control is allowed.
+    fireEvent.change(material, { target: { value: "acrylic" } });
+    expect(material).toHaveValue("acrylic");
+    expect(calmPreset).toHaveAttribute("aria-pressed", "false");
+    expect(await screen.findByText("Unsaved changes")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset defaults" }));
+    expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Material")).toHaveValue("glass");
+    expect(screen.getByRole("checkbox", { name: /Reduce motion in Droid/ })).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: /OLED/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Accessibility/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Always show keyboard focus rings/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
+    expect(saveSettingsMock.mock.calls[0]?.[0]).toMatchObject({
+      schemaVersion: 2,
+      appearance: {
+        palette: "oled",
+        material: "solid",
+        enableShadows: false,
+        alwaysShowFocus: true,
+      },
+    });
   });
 
   it("adds and removes authorized workspace folders", async () => {

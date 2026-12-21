@@ -16,10 +16,13 @@ import { checkHealth, formatIpcError, getAppInfo, logFrontendEvent } from "./lib
 import type { FrontendLogLevel } from "./lib/ipc";
 import { getRuntimeStatus, type RuntimeStatus } from "./lib/providers";
 import {
+  DEFAULT_SETTINGS,
   getSettings,
   respondApproval,
   resumeControl,
+  saveSettings,
   takeControl,
+  type AppSettings,
 } from "./lib/settings";
 import {
   applyControlStateEvent,
@@ -29,7 +32,7 @@ import {
   type ControlState,
   type ControlStateEvent,
 } from "./lib/controlState";
-import { setThemePreference } from "./lib/theme";
+import { applyAppearance } from "./lib/theme";
 
 function logSafely(level: FrontendLogLevel, event: string, message: string): void {
   try {
@@ -56,6 +59,9 @@ export default function App({ service: injectedService }: AppProps = {}) {
   const providerButtonRef = useRef<HTMLButtonElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isCompact);
+  const [sidebarWidth, setSidebarWidth] = useState(264);
+  const [sidebarDefaultOpen, setSidebarDefaultOpen] = useState(true);
+  const settingsRef = useRef<AppSettings | null>(null);
   const [hostState, setHostState] = useState<HostConnectionState>({ status: "connecting" });
   const [hostAttempt, setHostAttempt] = useState(0);
   const [providerOpen, setProviderOpen] = useState(false);
@@ -79,17 +85,21 @@ export default function App({ service: injectedService }: AppProps = {}) {
   }, []);
 
   useEffect(() => {
-    setSidebarOpen(!isCompact);
-  }, [isCompact]);
+    setSidebarOpen(!isCompact && sidebarDefaultOpen);
+  }, [isCompact, sidebarDefaultOpen]);
 
   useEffect(() => {
     let active = true;
+    applyAppearance(DEFAULT_SETTINGS);
     getSettings()
       .then((loaded) => {
         if (!active) {
           return;
         }
-        setThemePreference(loaded.theme);
+        settingsRef.current = loaded;
+        applyAppearance(loaded);
+        setSidebarWidth(loaded.appearance.sidebarWidth);
+        setSidebarDefaultOpen(loaded.appearance.openSidebarOnLaunch);
       })
       .catch(() => {
         // Defaults apply when settings cannot be loaded.
@@ -317,6 +327,35 @@ export default function App({ service: injectedService }: AppProps = {}) {
         settingsButtonRef={settingsButtonRef}
         hostState={hostState}
         openerRef={menuButtonRef}
+        sidebarWidth={sidebarWidth}
+        onSidebarWidthChange={(width) => {
+          setSidebarWidth(width);
+          const root = document.documentElement;
+          root.style.setProperty("--droid-sidebar-width", `${width}px`);
+          root.style.setProperty("--droid-sidebar-width-wide", `${width}px`);
+        }}
+        onSidebarWidthCommit={(width) => {
+          const current = settingsRef.current;
+          if (current === null) {
+            return;
+          }
+          const next: AppSettings = {
+            ...current,
+            appearance: { ...current.appearance, sidebarWidth: width },
+          };
+          saveSettings(next)
+            .then((saved) => {
+              settingsRef.current = saved;
+              applyAppearance(saved);
+            })
+            .catch((error: unknown) => {
+              logSafely(
+                "warn",
+                "settings.sidebar_width",
+                `Unable to persist sidebar width: ${formatIpcError(error)}`,
+              );
+            });
+        }}
       />
       <ProviderSetup
         open={providerOpen}
@@ -327,7 +366,10 @@ export default function App({ service: injectedService }: AppProps = {}) {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onSaved={(saved) => {
-          setThemePreference(saved.theme);
+          settingsRef.current = saved;
+          applyAppearance(saved);
+          setSidebarWidth(saved.appearance.sidebarWidth);
+          setSidebarDefaultOpen(saved.appearance.openSidebarOnLaunch);
         }}
         onOpenProvider={() => setProviderOpen(true)}
         runtime={runtime}
