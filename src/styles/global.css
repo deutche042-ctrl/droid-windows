@@ -519,18 +519,223 @@ body {
   gap: 2px;
 }
 
+.conversation-item {
+  position: relative;
+}
+
 .conversation-row {
   width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 8px;
-  padding: 10px 10px 9px;
+  padding: 10px 34px 9px 10px;
   border: 1px solid transparent;
   border-radius: var(--droid-radius-8);
   background: transparent;
   color: var(--text);
   text-align: left;
   cursor: pointer;
+}
+
+.conversation-row:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.conversation-row__menu-trigger {
+  position: absolute;
+  top: 9px;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.conversation-item:hover .conversation-row__menu-trigger,
+.conversation-item:focus-within .conversation-row__menu-trigger,
+.conversation-row__menu-trigger[aria-expanded="true"],
+.conversation-row__menu-trigger:focus-visible {
+  opacity: 1;
+}
+
+.conversation-row__menu-trigger:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+
+.conversation-row__menu-trigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+@media (hover: none) {
+  .conversation-row__menu-trigger {
+    opacity: 1;
+  }
+}
+
+.conversation-row--renaming {
+  padding: 6px 8px;
+  cursor: default;
+}
+
+.conversation-row__rename {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  border: 1px solid var(--call);
+  border-radius: var(--droid-radius-8);
+  background: var(--surface);
+  color: var(--text);
+  font: 600 var(--droid-type-body-medium) var(--droid-font-ui);
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+.sidebar__action-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar__action-error p {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sidebar__archived {
+  margin-top: 12px;
+  border-top: 1px solid var(--hairline);
+  padding-top: 4px;
+}
+
+.sidebar__archived-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 4px;
+  border: none;
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--muted);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sidebar__archived-toggle:hover {
+  color: var(--text);
+  background: var(--surface);
+}
+
+.sidebar__archived-toggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+
+.sidebar__archived-chevron {
+  flex: none;
+  transform: rotate(-90deg);
+  transition: transform 140ms ease;
+}
+
+.sidebar__archived-chevron--open {
+  transform: rotate(0deg);
+}
+
+.sidebar__count {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: var(--droid-radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font: 600 11px/18px var(--droid-font-ui);
+}
+
+.conversation-menu {
+  position: fixed;
+  z-index: 80;
+  width: 216px;
+  padding: 6px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-12, 12px);
+  background: var(--sheet);
+  color: var(--text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.conversation-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--droid-radius-8);
+  background: transparent;
+  color: var(--text);
+  font: 500 var(--droid-type-body-small) var(--droid-font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.conversation-menu__item:hover,
+.conversation-menu__item:focus-visible {
+  background: var(--surface);
+  outline: none;
+}
+
+.conversation-menu__item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.conversation-menu__item--danger {
+  color: var(--danger);
+}
+
+.conversation-menu__separator {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--hairline);
+}
+
+.conversation-menu__confirm {
+  padding: 4px;
+}
+
+.conversation-menu__confirm-text {
+  margin: 2px 6px 10px;
+  font: 500 var(--droid-type-body-small) var(--droid-font-ui);
+  color: var(--text);
+}
+
+.conversation-menu__confirm-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.conversation-menu__confirm-actions .conversation-menu__item {
+  justify-content: center;
+  padding: 8px 6px;
+  border: 1px solid var(--hairline);
 }
 
 .conversation-row:hover {
@@ -2500,6 +2705,10 @@ a:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .conversation-row__menu-trigger,
+  .sidebar__archived-chevron {
+    transition: none;
+  }
   .app-layout--control-active::after,
   .starter-card {
     animation: none !important;

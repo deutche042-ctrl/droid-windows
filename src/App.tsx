@@ -286,6 +286,10 @@ export default function App({ service: injectedService }: AppProps = {}) {
         onSelectConversation={handleSelectConversation}
         onNewConversation={handleNewConversation}
         onRetryConversations={() => void controller.loadConversations()}
+        onRenameConversation={controller.renameConversation}
+        onSetConversationPinned={controller.setConversationPinned}
+        onSetConversationArchived={controller.setConversationArchived}
+        onDeleteConversation={controller.deleteConversation}
         onOpenProvider={() => setProviderOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         providerButtonRef={providerButtonRef}
