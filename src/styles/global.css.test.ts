@@ -110,7 +110,10 @@ describe("appearance, settings and motion stylesheet contracts", () => {
       (match) => match[1] ?? "",
     ).join("\n");
     expect(modalRules).toMatch(/width:\s*min\(100%,\s*920px\)/);
-    const layout = /\.settings-modal__layout\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    const layout = Array.from(
+      css.matchAll(/\.settings-modal__layout\s*\{([^}]*)\}/gs),
+      (match) => match[1] ?? "",
+    ).join("\n");
     expect(layout).toMatch(/grid-template-columns:\s*232px minmax\(0,\s*1fr\)/);
     expect(css).toMatch(/@media \(max-width: 720px\)[\s\S]*?\.settings-modal__layout/);
     expect(css).toMatch(/@media \(max-width: 560px\)[\s\S]*?\.settings-actions/);

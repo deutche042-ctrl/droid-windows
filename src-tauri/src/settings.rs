@@ -222,7 +222,9 @@ impl AppearanceSettings {
         if !(13..=20).contains(&self.typography_size) {
             return Err("Typography size must be between 13 and 20 pixels.".to_string());
         }
-        if !(300..=700).contains(&self.typography_weight) || self.typography_weight % 100 != 0 {
+        if !(300..=700).contains(&self.typography_weight)
+            || !self.typography_weight.is_multiple_of(100)
+        {
             return Err("Typography weight must be 300-700 in steps of 100.".to_string());
         }
         Ok(())
