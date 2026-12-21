@@ -41,6 +41,7 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 | 18 | Hosted CI brand asset, installer metadata/checksum and Start Menu shortcut verification | B-02, P-01 |
 | 19 | CUA lease idle TTL, expiry events and diagnostics | U-02, U-06 |
 | 20 | Background idle-lease sweeper for whole-task glow | U-02, U-06 |
+| 21 | Expanded product-quality recovery: CUA active-run heartbeat, v2 Settings center, Sidebar/Welcome/motion polish, brand raster/ICO validation | U-02, U-06, B-02, P-01, A-02 |
 
 ---
 
@@ -272,3 +273,55 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 - **Coverage:** Rust regression `lease_sweeper_expires_idle_cua_lease_once` verifies single expiry, owner
   details, monotonic sequence and lease clearing; validated by the final hosted CI run after push.
 - **Unverified:** visual clearing of the window edge glow on an installed interactive desktop is manual.
+
+### Round 21 — Expanded product-quality recovery (`a5cb33b`..`249a392`)
+
+- **Implemented:**
+  - **CUA lifecycle:** added runtime-owned `heartbeat_cua_lease` tied to the active Pi run, verifying run
+    identity, still-running/not-cancelled state and lease ownership; heartbeats renew only the deadline
+    (`last_heartbeat_ms`) during legitimate thinking/streaming/waiting and never alter `actions` or `lease_id`.
+    Cleanup emits terminal `control-state` reasons (`cancelled`, `crashed`, `abandoned`, `owner_mismatch`,
+    `lease_invalid`, `idle_timeout`); immediate Take Control revocation and background-first delivery with no
+    foreground retry after refusal are preserved. Regression tests cover >90 s inter-action heartbeats,
+    wrong-run/concurrent/failed/cancelled/crashed cleanup and Take Control.
+  - **Settings center:** versioned schema v2 with nested `appearance`; backward-compatible v1 flat-theme
+    migration in both frontend and Rust host without losing permissions/workspaces/thinking/attachments;
+    14-section responsive Settings center (Appearance plus General, Startup, Providers/Models,
+    Agent/Permissions, Computer Use, Memory & Data, Voice/Notifications, Accessibility, Privacy, Updates,
+    Runtime/Diagnostics, About). Appearance presets are editable value copies, not locked controls; every
+    exposed control persists/restores; Save/Cancel/Reset, validation, unsaved indicator and success/error
+    feedback are covered. Unimplemented domains are honest read-only/informational sections. Sidebar resize
+    (pointer + keyboard, clamp 220–360) persists `appearance.sidebarWidth`.
+  - **Welcome, Sidebar and motion:** unified Home/empty-conversation Welcome experience with stable mascot,
+    composer and message IDs across rerenders/streamed text; opacity/translate entrances preserve final
+    layout without height/position snap; single shared motion runtime (`src/lib/motion.ts`) drives CSS
+    attributes and Dash without adding a motion library or duplicate rAF loops; Sidebar has animated Dash
+    brand header, primary New Chat/Search, Pinned/Recent/Archived groups, existing accessible context menu,
+    stable footer and resizer. Appearance CSS uses data attributes/tokens; blur is opt-in via
+    `data-enable-blur`; reduced-motion override remains last. The flagged outdated Chrome-like widget was not
+    replaced because its exact component/DOM was not identified; Radix was not added.
+  - **Brand and hosted validation:** deterministic conversion from authentic Android vectors only (no
+    AI-generated imagery; sources/licences documented in `brand/README.md`); generator `--check` now parses
+    and validates PNG dimensions/signatures and multi-size ICO directory entries (16/24/32/48/64/128/256),
+    and CI checks the raster/ICO asset list before the installer build.
+- **Files:** `.github/workflows/ci.yml`, `brand/README.md`, `scripts/generate-brand-icons.py`,
+  `src-tauri/src/{broker,cua,pi_runtime,settings}.rs`, `src/App.tsx`, `src/App.control.test.tsx`,
+  `src/App.test.tsx`, `src/components/{ChatView,ChatView.test,Composer,Dash,Dash.test,MessageItem,SettingsModal,SettingsModal.test,Sidebar,Sidebar.test}.tsx`,
+  `src/lib/{motion,settings,settings.test,theme,theme.test}.ts`, `src/styles/global.css`,
+  `src/styles/global.css.test.ts`.
+- **Coverage:** hosted `windows-2025` run
+  `50741684756` (https://github.com/deutche042-ctrl/droid-windows/actions/runs/50741684756) succeeded:
+  repository checks, Pi adapter protocol tests (18 passed), frontend lint/typecheck/Vitest (23 files,
+  195 tests passed) and production build, security/dependency audits, Rust fmt/Clippy/tests
+  (`cargo test --workspace --locked`: 100 passed), and Windows NSIS installer build with brand/raster
+  validation, installer checksum verification, installed exe metadata and Start Menu shortcut verification.
+  Artifact `droid-windows-x64-nsis` (ID `17412933079`) contains `Droid_0.1.0_x64-setup.exe`
+  (43,684,389 bytes, SHA-256 `f2c5598d1f72e8766086bfe951d385bc6c23c140397221ebfca2693dad13407d`,
+  matching bundled `SHA256SUMS.txt`). Dependency review is skipped on push and runs on PRs.
+- **Not verifiable in hosted CI / manual Windows acceptance required:** interactive CUA action against a live
+  desktop session, real driver cursor overlay visibility/z-order/click-through/DPI, foreground-takeover
+  visuals, UAC/UIPI/elevation behavior, >90 s live heartbeat during real model thinking, installed WebView2
+  clipboard/image paste, real paid-provider calls, target-hardware performance, installed icon appearance at
+  Windows shell scale factors (shortcut-arrow overlay is not a defect), and all 29 genuine before/after UI
+  state screenshots. These remain unverified; no production-ready or visual-complete claim is made while they
+  are outstanding.

@@ -88,6 +88,18 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 
 ---
 
+## 7. Expanded product-quality recovery (Round 21)
+
+| ID | Severity | Finding | Evidence (baseline) | Disposition |
+|----|----------|---------|---------------------|-------------|
+| R-01 | **Critical** | CUA lease was renewed only when the owning run dispatched another action, so legitimate model thinking/streaming/waiting >90 s could expire ownership, while abandoned/crashed runs were cleaned up through the same generic idle path. | `cua.rs` idle TTL, Round 19–20 sweeper. | Fixed in Round 21: runtime-owned `heartbeat_cua_lease` verifies active run identity/still-running/not-cancelled/lease ownership, renews deadline only, and cleanup emits explicit terminal reasons; immediate Take Control revocation preserved. Live interactive-driver validation remains manual. |
+| R-02 | **High** | Settings lacked a versioned, scalable appearance/configuration center; appearance controls, presets, reset/validation/unsaved feedback and sidebar width persistence were absent. | `settings.rs` flat v1 schema; single-panel `SettingsModal.tsx`. | Fixed in Round 21: v2 nested `appearance` with frontend + Rust v1 migration, 14-section responsive center, editable presets, full persistence/validation/feedback, honest read-only domains, persisted 220–360 px sidebar resize. |
+| R-03 | **High** | Home/empty-conversation experience, sidebar hierarchy and chat/composer entrance motion were inconsistent; remounts/flash and layout jumps risked breaking streaming stability. | `ChatView.tsx`, `Dash.tsx`, `Sidebar.tsx`, `Composer.tsx`, `MessageItem.tsx`, `global.css`. | Fixed in Round 21: unified Welcome, stable mascot/composer/message identity, layout-reserving opacity/translate entrances, shared lightweight motion runtime, Sidebar brand/groups/footer/resizer, opt-in blur tokens and reduced-motion override. |
+| R-04 | **Medium** | Brand validation relied on XML/SVG checks without verifying generated PNG raster dimensions/signatures or multi-size ICO directory entries. | `scripts/generate-brand-icons.py --check`, CI brand list. | Fixed in Round 21: stdlib PNG/ICO validation (16/24/32/48/64/128/256) in generator check and hosted CI. Installed shell visual scale-factor inspection remains manual. |
+| R-05 | **Medium** | Genuine before/after screenshots for 29 UI states, live cursor overlay, real hardware/WebView2/provider/UAC acceptance cannot be produced or proven by hosted CI. | Environment constraint (no interactive desktop/browser visual session on hosted runner). | **Blocked / manual acceptance**; explicitly unverified and not claimed complete. |
+
+---
+
 ## Severity summary at baseline
 
 - Critical: S-01, U-01, U-02 (3)
@@ -96,7 +108,9 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 - Low: S-10, A-03 (2)
 - Blocked: U-10, P-02 (2)
 
-All non-blocked findings above were implemented across Rounds 1–20: Rounds 1–13 cover the baseline findings,
+All non-blocked findings above were implemented across Rounds 1–21: Rounds 1–13 cover the baseline findings,
 Rounds 14–16 accessibility/regression/failure-surfacing polish, Rounds 17–18 brand and installer CI verification,
-and Rounds 19–20 CUA idle-lease expiry and background sweeper reliability. Blocked items (U-07 overlay visibility,
-U-10 interactive CUA, P-02 hardware/WebView2/provider/UAC acceptance) remain explicitly unverified.
+Rounds 19–20 CUA idle-lease expiry and background sweeper reliability, and Round 21 the expanded recovery items
+(R-01..R-04). Blocked items (U-07 overlay visibility, U-10 interactive CUA, P-02 hardware/WebView2/provider/UAC
+acceptance, and R-05 screenshot/live visual acceptance) remain explicitly unverified; hosted CI validates code and
+builds only and does not prove interactive CUA/cursor or visual behavior.

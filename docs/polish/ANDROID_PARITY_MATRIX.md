@@ -56,7 +56,7 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
 | `ic_logo.xml` (24dp monochrome mark) | `DashMark.tsx` inline path | Parity | Verified path geometry equal. |
 | `ic_launcher_foreground.xml` (108dp: antenna stroke `#E2E4FF` 2.54, tip `#F1E9FF` + highlight, body linear gradient `#CDD1FF`→`#B9BFFF`, radial highlight, eyes `#16151B` + white highlights) | Manual Pillow redraw approximating geometry | Gap fixed (Round 9) | Icon generator parses literal XML path/color data (no hand redraw); outputs multi-size PNG + ICO. |
 | `ic_launcher_background.xml` (108dp linear gradient `#6A70EE`→`#474CC4`, y 18→90) | Manual gradient fill | Gap fixed (Round 9) | Parsed from XML stops. |
-| Correct asset for sidebar/window/exe/taskbar/shortcut/Start Menu/installer | `tauri.conf.json` sizes 32/128/ico | Verified by CI in Rounds 17–18 | Generator `--check`, bundle icon refs, installer SHA-256, installed exe metadata and Start Menu shortcut target/icon checks run on hosted Windows; visual size check remains manual. |
+| Correct asset for sidebar/window/exe/taskbar/shortcut/Start Menu/installer | `tauri.conf.json` sizes 32/128/ico | Verified by CI in Rounds 17–18, hardened in Round 21 | Generator `--check` validates PNG dimensions/signatures and multi-size ICO directory entries (16/24/32/48/64/128/256); bundle icon refs, installer SHA-256, installed exe metadata and Start Menu shortcut target/icon checks run on hosted Windows. Authentic Android vectors only, no AI-generated imagery; visual shell scale-factor check remains manual (shortcut-arrow overlay is not a defect). |
 | Visible theme tint | Sidebar uses `currentColor` mark | Parity | `DashMark` tinted by CSS `color`. |
 
 ## 6. Desktop control / CUA (`Runner.kt`, `AgentService.kt`, `BridgeClient.kt` — conceptual reference only)
@@ -64,7 +64,7 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
 | Requirement | Windows baseline | Status after polish | Notes |
 |---|---|---|---|
 | Persistent driver/session for whole computer task | Spawned and killed per call | Gap fixed (Round 10) | Persistent Rust-owned MCP stdio process, lazy start, restart-on-death, owned Job Object tree. |
-| Task-scoped exclusive lease | Global suspend bool + call mutex | Gap fixed (Rounds 10–12, 19–20) | Lease has id/runId/conversationId/createdAt/lastActivity/expiry; second owner refused structurally; 90 s idle TTL renews on same-owner action and a 1 s background watcher emits terminal expiry. |
+| Task-scoped exclusive lease | Global suspend bool + call mutex | Gap fixed (Rounds 10–12, 19–21) | Lease has id/runId/conversationId/createdAt/lastActivity/heartbeat/expiry; second owner refused structurally; runtime-owned heartbeat renews only while the active Pi run is verified alive/not cancelled and still owns the lease, covering legitimate thinking/streaming/waiting; background watcher remains defensive; terminal reasons distinguish cancelled/crashed/abandoned/owner_mismatch/lease_invalid/idle_timeout. |
 | Serialized actions | `call_lock` mutex | Parity/Improved | Single worker thread per session guarantees request ordering. |
 | Whole-task edge glow | Per-tool-call emit | Gap fixed (Round 11) | `control-state` tracks `runId`/`conversationId`/`leaseId`; frontend filters stale/delayed events. |
 | Glow stops on completion/failure/cancel/crash/lease release | Only per-call false | Gap fixed (Rounds 11–12, 19–20) | Lease release / run end / take control / timeout / idle expiry emit terminal state; background sweeper clears glow while idle. |
@@ -81,7 +81,18 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
   overlays: N/A on Windows (existing Windows-native equivalents remain out of this polish scope).
 - Android conversation JSON export/import: explicitly out of Windows product scope (unchanged).
 
-## 8. Blocked manual acceptance items
+## 8. Product-quality recovery (Round 21)
+
+| Area | Android reference / product requirement | Windows result after Round 21 | Verification |
+|---|---|---|---|
+| Home / New Session | Unified welcome/empty-conversation experience with consistent Dash entrance/exit, idle breathing, blink/gaze/antenna motion, responsive and reduced-motion behavior | Unified `Welcome` across Home and empty conversation; stable mascot across transition; no placeholder flash or duplicate rAF loops; calm/reduced-motion mode stops scheduling canvas frames. | Vitest `ChatView.test.tsx`, `Dash.test.tsx`, `global.css.test.ts`; hosted CI run `50741684756`. Visual motion quality remains manual. |
+| Sidebar | Clear hierarchy: Dash brand header, primary New Chat/Search, Pinned/Recent/Archived groups with states, accessible row context menu, stable footer, expanded/collapsed/compact/resize/light/dark | Animated Dash brand header, grouped conversations and collapsed Archived state, existing accessible context menu retained, footer actions/status, pointer+keyboard resizer (220–360 px) persisted as `appearance.sidebarWidth`, compact hiding <=899 px. Old Chrome-like widget left untouched until exact DOM identified; Radix not added. | Vitest `Sidebar.test.tsx`, `App.test.tsx`, `global.css.test.ts`; hosted CI. Visual review of all states remains manual. |
+| Settings / Appearance | Versioned scalable center; palettes (including OLED/custom accent), solid/glass/acrylic/frosted/minimal materials, motion style/intensity/speed/reduced/follow-Windows, density/sidebar width/spacing/window prefs, typography, opt-in effects; editable presets; migration; persistence/validation/feedback | Schema v2 nested `appearance` with legacy v1 migration frontend + Rust; 14 sections; appearance tokens/data attributes; presets copy editable values; Save/Cancel/Reset, validation and unsaved/success/error states; unimplemented domains shown honestly read-only. Blur only opt-in on modals/dialogs; existing drag overlay light blur retained. | Vitest `SettingsModal.test.tsx`, `settings.test.ts`, `theme.test.ts`, `global.css.test.ts`; Rust `settings.rs` tests; hosted CI. |
+| Chat / composer motion | Reserve final layout before entrance; opacity/translate only; stable IDs across streaming; no scroll snap; bottom-follow only when already at bottom; reduced motion | Layout-reserving entrance classes on message rows/composer; stable Welcome mascot/message/composer nodes across rerenders and streamed text; reduced-motion universal override last. | Vitest `ChatView.test.tsx`, `MessageItem.test.tsx`, `global.css.test.ts`; hosted CI. Live interactive scroll feel remains manual. |
+| CUA heartbeat / lease | Runtime-owned heartbeat for active run; verify owner/run/cancel; cleanup distinct from abandoned/crashed; immediate Take Control; real driver cursor overlay only; background first; respect UAC/UIPI | `heartbeat_cua_lease` + `LeaseRelease` terminal reasons; active-run guard; Take Control and background-first policy preserved and tested. No CSS cursor fake. | Rust fmt/Clippy/tests (100 passed) on hosted `windows-2025`; real interactive CUA/cursor/overlay/UAC behavior remains **Blocked / manual acceptance**. |
+| Before/after visual evidence | Genuine before/after screenshots for 29 listed UI states | Not produced in this non-interactive hosted environment; no synthetic/faked screenshots substituted. | **Not verifiable in hosted CI / manual acceptance required.** |
+
+## 9. Blocked manual acceptance items
 
 1. Interactive CUA action in a real desktop session (Notepad type → verify → end) and visual confirmation of agent
    cursor overlay / no clipping / no click interception / hide on completion + Take Control.
@@ -91,3 +102,9 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
 5. Real paid-provider calls (no credentials used in CI).
 6. Target hardware performance/installer experience on i5-3470 / 12 GB RAM / Quadro K620 2 GB / HDD / Windows 10 IoT
    Enterprise LTSC 21H2.
+7. Genuine before/after screenshots for all 29 listed UI states (Home/New Session, Sidebar, Settings, chat/composer
+   motion, light/dark/compact/small-window/DPI variants). Hosted CI cannot capture interactive visual states.
+8. Live >90 s CUA heartbeat/lease behavior during real model thinking/streaming/waiting, background-first refusal
+   with no foreground retry, and edge-glow lifecycle on an installed interactive desktop.
+9. Installed icon inspection at Windows shell scale factors across Desktop, Taskbar, Start Menu, window title and
+   File Properties (the standard shortcut-arrow overlay is not a defect).
