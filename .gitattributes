@@ -1,0 +1,4 @@
+# Vendored Android originals must stay byte-identical to upstream; see
+# src/assets/mascot/SHA256SUMS.txt.
+src/assets/mascot/android/** -text
+src/assets/mascot/SHA256SUMS.txt -text
