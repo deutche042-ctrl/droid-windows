@@ -32,7 +32,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Pull requests and feature-branch pushes supersede stale runs; main and
+  # scheduled runs always finish so branch protection sees every commit.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
 
 defaults:
   run:
@@ -335,10 +337,44 @@ jobs:
           # Pin to versions compatible with RUST_TOOLCHAIN 1.92.0:
           # cargo-audit 0.23.0 requires Rust 1.88 and cargo-deny 0.21.0
           # requires Rust 1.89 (cargo-deny 0.22 requires Rust 1.95).
-          cargo install --locked cargo-audit --version 0.23.0
+          # Use the official x86_64 Windows release binaries instead of
+          # compiling both tools from source on every run, and verify the
+          # archive checksums before executing them.
+          $ErrorActionPreference = 'Stop'
+          $toolsRoot = Join-Path $env:RUNNER_TEMP 'droid-cargo-tools'
+          $binDir = Join-Path $toolsRoot 'bin'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          $auditZip = Join-Path $toolsRoot 'cargo-audit.zip'
+          Invoke-WebRequest -Uri 'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip' -OutFile $auditZip
+          $auditSha = (Get-FileHash -LiteralPath $auditZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($auditSha -ne 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4') {
+            throw "cargo-audit archive checksum mismatch: $auditSha"
+          }
+          Expand-Archive -LiteralPath $auditZip -DestinationPath (Join-Path $toolsRoot 'audit') -Force
+          $auditExe = Get-ChildItem -LiteralPath (Join-Path $toolsRoot 'audit') -Recurse -File -Filter 'cargo-audit.exe' | Select-Object -First 1
+          if ($null -eq $auditExe) { throw 'cargo-audit.exe missing from release archive.' }
+          Copy-Item -LiteralPath $auditExe.FullName -Destination (Join-Path $binDir 'cargo-audit.exe')
+
+          $denyTgz = Join-Path $toolsRoot 'cargo-deny.tar.gz'
+          Invoke-WebRequest -Uri 'https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-pc-windows-msvc.tar.gz' -OutFile $denyTgz
+          $denySha = (Get-FileHash -LiteralPath $denyTgz -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($denySha -ne '8c445ef95217269d3cee234b18e2f543f8f1653f4a9801d9439df24bfcef4824') {
+            throw "cargo-deny archive checksum mismatch: $denySha"
+          }
+          $denyDir = Join-Path $toolsRoot 'deny'
+          New-Item -ItemType Directory -Force -Path $denyDir | Out-Null
+          tar -xzf $denyTgz -C $denyDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo install --locked cargo-deny --version 0.21.0
+          $denyExe = Get-ChildItem -LiteralPath $denyDir -Recurse -File -Filter 'cargo-deny.exe' | Select-Object -First 1
+          if ($null -eq $denyExe) { throw 'cargo-deny.exe missing from release archive.' }
+          Copy-Item -LiteralPath $denyExe.FullName -Destination (Join-Path $binDir 'cargo-deny.exe')
+
+          & (Join-Path $binDir 'cargo-audit.exe') --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $binDir 'cargo-deny.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
 
       - name: Audit Rust dependencies (cargo audit)
         shell: pwsh
