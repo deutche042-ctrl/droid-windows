@@ -47,6 +47,18 @@ export function createHostChatService(): ChatService {
     async createConversation(): Promise<Conversation> {
       return invoke<Conversation>("chat_create_conversation");
     },
+    async renameConversation(id: string, title: string): Promise<Conversation> {
+      return invoke<Conversation>("chat_rename_conversation", { id, title });
+    },
+    async setConversationPinned(id: string, pinned: boolean): Promise<Conversation> {
+      return invoke<Conversation>("chat_set_conversation_pinned", { id, pinned });
+    },
+    async setConversationArchived(id: string, archived: boolean): Promise<Conversation> {
+      return invoke<Conversation>("chat_set_conversation_archived", { id, archived });
+    },
+    async deleteConversation(id: string): Promise<void> {
+      await invoke<void>("chat_delete_conversation", { id });
+    },
     async sendMessage(input: SendMessageInput, handlers: ChatStreamHandlers): Promise<void> {
       return new Promise<void>((resolve, reject) => {
         let runId: string | null = null;

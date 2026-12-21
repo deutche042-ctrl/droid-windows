@@ -27,6 +27,8 @@ function summarize(conversation: Conversation): ConversationSummary {
     preview: last === undefined ? "No messages yet" : messagePreview(last),
     updatedAt: conversation.updatedAt,
     pinned: conversation.pinned,
+    named: conversation.named,
+    archived: conversation.archived,
   };
 }
 
@@ -53,7 +55,19 @@ export function createFakeChatService(
       state.listCalls += 1;
       return Array.from(conversations.values())
         .slice()
-        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+        .sort((left, right) => {
+          const leftArchived = left.archived === true;
+          const rightArchived = right.archived === true;
+          if (leftArchived !== rightArchived) {
+            return leftArchived ? 1 : -1;
+          }
+          const leftPinned = left.pinned === true && !leftArchived;
+          const rightPinned = right.pinned === true && !rightArchived;
+          if (leftPinned !== rightPinned) {
+            return leftPinned ? -1 : 1;
+          }
+          return right.updatedAt.localeCompare(left.updatedAt);
+        })
         .map(summarize);
     },
     async getConversation(id: string): Promise<Conversation> {
@@ -76,6 +90,44 @@ export function createFakeChatService(
       };
       conversations.set(id, conversation);
       return cloneConversation(conversation);
+    },
+    async renameConversation(id: string, title: string): Promise<Conversation> {
+      const conversation = conversations.get(id);
+      if (conversation === undefined) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      const collapsed = title.trim().replace(/\s+/g, " ");
+      if (collapsed.length === 0) {
+        throw new Error("Conversation title cannot be empty.");
+      }
+      conversation.title = collapsed.slice(0, 80);
+      conversation.named = true;
+      return cloneConversation(conversation);
+    },
+    async setConversationPinned(id: string, pinned: boolean): Promise<Conversation> {
+      const conversation = conversations.get(id);
+      if (conversation === undefined) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      conversation.pinned = pinned ? true : undefined;
+      return cloneConversation(conversation);
+    },
+    async setConversationArchived(id: string, archived: boolean): Promise<Conversation> {
+      const conversation = conversations.get(id);
+      if (conversation === undefined) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      conversation.archived = archived;
+      if (archived) {
+        conversation.pinned = undefined;
+      }
+      return cloneConversation(conversation);
+    },
+    async deleteConversation(id: string): Promise<void> {
+      if (!conversations.has(id)) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      conversations.delete(id);
     },
     async sendMessage(input: SendMessageInput, handlers: ChatStreamHandlers): Promise<void> {
       state.sendCalls.push(input);

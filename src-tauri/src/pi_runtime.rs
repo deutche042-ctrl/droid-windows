@@ -504,6 +504,50 @@ impl PiRuntime {
         inner.store.create(id)
     }
 
+    pub fn rename_conversation(&self, id: &str, title: &str) -> Result<Conversation, String> {
+        self.lock().store.rename(id, title)
+    }
+
+    pub fn set_conversation_pinned(
+        &self,
+        id: &str,
+        pinned: bool,
+    ) -> Result<Conversation, String> {
+        self.lock().store.set_pinned(id, pinned)
+    }
+
+    pub fn set_conversation_archived(
+        &self,
+        id: &str,
+        archived: bool,
+    ) -> Result<Conversation, String> {
+        self.lock().store.set_archived(id, archived)
+    }
+
+    pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner
+            .active
+            .as_ref()
+            .map(|run| run.conversation_id == id)
+            .unwrap_or(false)
+        {
+            return Err("Stop the active response before deleting this conversation.".to_string());
+        }
+        if !inner.store.conversation_exists(id) {
+            return Err("Conversation was not found.".to_string());
+        }
+        inner.store.delete(id)?;
+        if let Err(error) = inner.sessions.remove(id) {
+            logging::log_event("error", "sessions.remove_failed", &error);
+        }
+        let uploads = inner.paths.uploads_root.join(id);
+        let workspace = inner.paths.workspace_root.join(id);
+        let _ = fs::remove_dir_all(&uploads);
+        let _ = fs::remove_dir_all(&workspace);
+        Ok(())
+    }
+
     pub fn settings(&self) -> AppSettings {
         self.lock()
             .settings

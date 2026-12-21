@@ -52,6 +52,33 @@ describe("host-backed ChatService", () => {
     expect(invokeMock).toHaveBeenNthCalledWith(3, "chat_create_conversation");
   });
 
+  it("maps session management mutations to host IPC", async () => {
+    const updated = { id: "conv-1", title: "Renamed", messages: [], createdAt: "", updatedAt: "" };
+    invokeMock
+      .mockResolvedValueOnce(updated)
+      .mockResolvedValueOnce(updated)
+      .mockResolvedValueOnce(updated)
+      .mockResolvedValueOnce(undefined);
+    const service = createHostChatService();
+    expect(await service.renameConversation("conv-1", "Renamed")).toMatchObject({ title: "Renamed" });
+    expect(await service.setConversationPinned("conv-1", true)).toMatchObject({ id: "conv-1" });
+    expect(await service.setConversationArchived("conv-1", true)).toMatchObject({ id: "conv-1" });
+    await service.deleteConversation("conv-1");
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "chat_rename_conversation", {
+      id: "conv-1",
+      title: "Renamed",
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "chat_set_conversation_pinned", {
+      id: "conv-1",
+      pinned: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "chat_set_conversation_archived", {
+      id: "conv-1",
+      archived: true,
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "chat_delete_conversation", { id: "conv-1" });
+  });
+
   it("streams assistant events and resolves when the runtime reports done", async () => {
     invokeMock.mockResolvedValueOnce({
       runId: "run-1",

@@ -40,6 +40,8 @@ export interface ConversationSummary {
   updatedAt: string;
   pinned?: boolean;
   needsYou?: boolean;
+  named?: boolean;
+  archived?: boolean;
 }
 
 export interface Conversation {
@@ -49,6 +51,8 @@ export interface Conversation {
   createdAt: string;
   updatedAt: string;
   pinned?: boolean;
+  named?: boolean;
+  archived?: boolean;
 }
 
 export interface SendMessageInput {
@@ -87,6 +91,10 @@ export interface ChatService {
   listConversations(): Promise<ConversationSummary[]>;
   getConversation(id: string): Promise<Conversation>;
   createConversation(): Promise<Conversation>;
+  renameConversation(id: string, title: string): Promise<Conversation>;
+  setConversationPinned(id: string, pinned: boolean): Promise<Conversation>;
+  setConversationArchived(id: string, archived: boolean): Promise<Conversation>;
+  deleteConversation(id: string): Promise<void>;
   sendMessage(input: SendMessageInput, handlers: ChatStreamHandlers): Promise<void>;
   cancelRun(conversationId: string): Promise<void>;
 }

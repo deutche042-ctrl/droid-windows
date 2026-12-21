@@ -36,6 +36,38 @@ pub fn chat_create_conversation(runtime: State<'_, PiRuntime>) -> Result<Convers
 }
 
 #[tauri::command]
+pub fn chat_rename_conversation(
+    runtime: State<'_, PiRuntime>,
+    id: String,
+    title: String,
+) -> Result<Conversation, String> {
+    runtime.rename_conversation(&id, &title)
+}
+
+#[tauri::command]
+pub fn chat_set_conversation_pinned(
+    runtime: State<'_, PiRuntime>,
+    id: String,
+    pinned: bool,
+) -> Result<Conversation, String> {
+    runtime.set_conversation_pinned(&id, pinned)
+}
+
+#[tauri::command]
+pub fn chat_set_conversation_archived(
+    runtime: State<'_, PiRuntime>,
+    id: String,
+    archived: bool,
+) -> Result<Conversation, String> {
+    runtime.set_conversation_archived(&id, archived)
+}
+
+#[tauri::command]
+pub fn chat_delete_conversation(runtime: State<'_, PiRuntime>, id: String) -> Result<(), String> {
+    runtime.delete_conversation(&id)
+}
+
+#[tauri::command]
 pub fn chat_send_message(
     runtime: State<'_, PiRuntime>,
     input: SendMessageInput,
