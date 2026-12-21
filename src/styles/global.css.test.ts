@@ -77,9 +77,11 @@ describe("appearance, settings and motion stylesheet contracts", () => {
         css,
       )?.[1] ?? "";
     expect(blurRule).toMatch(/backdrop-filter:\s*blur\(var\(--droid-blur/);
-    const minimal =
-      /:root\[data-material="minimal"\]\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
-    expect(minimal).toMatch(/--droid-elevation-shadow:\s*none/);
+    const minimalRules = Array.from(
+      css.matchAll(/:root\[data-material="minimal"\]\s*\{([^}]*)\}/gs),
+      (match) => match[1] ?? "",
+    );
+    expect(minimalRules.some((rule) => /--droid-elevation-shadow:\s*none/.test(rule))).toBe(true);
     // The opaque modal scrim keeps its existing light blur; every material
     // blur rule must be opt-in via data-enable-blur.
     for (const match of css.matchAll(/([^{}]+)\{([^{}]*backdrop-filter[^{}]*)\}/g)) {
@@ -103,8 +105,11 @@ describe("appearance, settings and motion stylesheet contracts", () => {
   });
 
   it("styles the settings center layout and responsive navigation", () => {
-    const modal = /\.settings-modal\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
-    expect(modal).toMatch(/width:\s*min\(100%,\s*920px\)/);
+    const modalRules = Array.from(
+      css.matchAll(/\.settings-modal\s*\{([^}]*)\}/gs),
+      (match) => match[1] ?? "",
+    ).join("\n");
+    expect(modalRules).toMatch(/width:\s*min\(100%,\s*920px\)/);
     const layout = /\.settings-modal__layout\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
     expect(layout).toMatch(/grid-template-columns:\s*232px minmax\(0,\s*1fr\)/);
     expect(css).toMatch(/@media \(max-width: 720px\)[\s\S]*?\.settings-modal__layout/);

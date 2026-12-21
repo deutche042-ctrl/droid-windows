@@ -508,7 +508,9 @@ describe("Droid desktop interface", () => {
     expect(sidebar?.contains(document.activeElement)).toBe(true);
 
     const focusables = Array.from(
-      sidebar?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])') ?? [],
+      sidebar?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      ) ?? [],
     );
     const first = focusables[0];
     const last = focusables[focusables.length - 1];

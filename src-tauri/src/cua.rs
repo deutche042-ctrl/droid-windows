@@ -1296,7 +1296,10 @@ mod tests {
         assert!(!controller.renew_task_lease("run-other", "conv-heartbeat"));
         assert!(!controller.renew_task_lease("run-heartbeat", "conv-other"));
         assert!(!controller.renew_task_lease("", ""));
-        assert_eq!(controller.lease().expect("still owned").run_id, "run-heartbeat");
+        assert_eq!(
+            controller.lease().expect("still owned").run_id,
+            "run-heartbeat"
+        );
 
         // An action still counts and refreshes the activity timestamp.
         let acted = controller
@@ -1323,7 +1326,10 @@ mod tests {
         assert!(error.contains("driver_unavailable"));
         let held = controller.lease().expect("task-scoped lease stays held");
         assert_eq!(held.lease_id, lease.seq);
-        assert_eq!(controller.status()["lastError"]["code"], "driver_unavailable");
+        assert_eq!(
+            controller.status()["lastError"]["code"],
+            "driver_unavailable"
+        );
         let released = controller.release_task_lease("run-fail").expect("released");
         assert!(released > lease.seq);
         assert!(controller.lease().is_none());

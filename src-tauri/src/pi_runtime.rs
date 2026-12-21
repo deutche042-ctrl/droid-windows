@@ -1950,7 +1950,10 @@ mod tests {
         assert!(cua.lease().is_none());
         assert!(heartbeat_cua_lease(&runtime.inner).is_none());
         let resumed = runtime.cua_resume();
-        assert_eq!(resumed.get("suspended").and_then(Value::as_bool), Some(false));
+        assert_eq!(
+            resumed.get("suspended").and_then(Value::as_bool),
+            Some(false)
+        );
         let _ = fs::remove_dir_all(root);
     }
 

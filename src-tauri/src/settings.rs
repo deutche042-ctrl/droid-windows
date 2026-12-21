@@ -186,7 +186,10 @@ impl AppearanceSettings {
         ) {
             return Err("Material must be solid, glass, acrylic, frosted or minimal.".to_string());
         }
-        if !matches!(self.animation_style.as_str(), "gentle" | "snappy" | "playful") {
+        if !matches!(
+            self.animation_style.as_str(),
+            "gentle" | "snappy" | "playful"
+        ) {
             return Err("Animation style is not supported.".to_string());
         }
         if !matches!(
