@@ -239,7 +239,11 @@ impl CuaSession {
             None => Err("The CUA driver session is closed.".to_string()),
         };
         if let Err(error) = write_result {
-            return Err(CuaCallError::fatal("handshake", "dispatch", self.decorate(error)));
+            return Err(CuaCallError::fatal(
+                "handshake",
+                "dispatch",
+                self.decorate(error),
+            ));
         }
         let response = match wait_for_response(&self.receiver, 1, timeout) {
             Ok(response) => response,
@@ -270,7 +274,11 @@ impl CuaSession {
             None => Err("The CUA driver session is closed.".to_string()),
         };
         if let Err(error) = notify_result {
-            return Err(CuaCallError::fatal("handshake", "dispatch", self.decorate(error)));
+            return Err(CuaCallError::fatal(
+                "handshake",
+                "dispatch",
+                self.decorate(error),
+            ));
         }
         self.next_id = 2;
         Ok(())
@@ -320,7 +328,11 @@ impl CuaSession {
             None => Err("The CUA driver session is closed.".to_string()),
         };
         if let Err(error) = write_result {
-            return Err(CuaCallError::fatal("dispatch", "write", self.decorate(error)));
+            return Err(CuaCallError::fatal(
+                "dispatch",
+                "write",
+                self.decorate(error),
+            ));
         }
         let response = match wait_for_response(&self.receiver, id, timeout) {
             Ok(response) => response,
