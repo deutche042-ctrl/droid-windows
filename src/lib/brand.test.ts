@@ -108,5 +108,7 @@ describe("brand assets match the authoritative Android vector XMLs", () => {
     expect(tauri).toContain("icons/128x128.png");
     expect(tauri).toContain("icons/128x128@2x.png");
     expect(tauri).toContain("icons/icon.ico");
+    expect(tauri).toContain('"installerIcon": "icons/icon.ico"');
+    expect(tauri).toContain('"uninstallerIcon": "icons/icon.ico"');
   });
 });

@@ -698,6 +698,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          trap {
+            Write-Host "::error file=.github/workflows/ci.yml::$($_.Exception.Message)"
+            exit 1
+          }
           Add-Type -AssemblyName System.Drawing
           function Test-DroidIcon {
             param([string]$Path, [string]$Label)

@@ -354,7 +354,9 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
     `@tauri-apps/cli@2.13.1` generates `32x32.png`, `128x128.png`, `128x128@2x.png` (256 px) and
     `icon.ico` (16/24/32/48/64/256 32-bit RGBA). `icon.png` and `public/droid-icon.png` are master copies;
     non-Windows/unreferenced CLI outputs were removed. `tauri.conf.json` bundle icons list the 32/128/
-    128@2x/ICO set. `brand/README.md` redirects to `src/assets/mascot/`.
+    128@2x/ICO set, and NSIS `installerIcon`/`uninstallerIcon` both point at `icons/icon.ico` so the
+    installer and uninstaller use the Android face instead of NSIS defaults. `brand/README.md` redirects to
+    `src/assets/mascot/`.
   - **Checks:** generator `--check` validates master/sized PNGs are RGBA 8-bit at exact sizes, the ICO has
     the expected 16/24/32/48/64/256 entries with matching payloads, and the originals hashes/tauri config
     match. Hosted CI brand list updated and a new Windows step checks the icon resource pixels on the setup
