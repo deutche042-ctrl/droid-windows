@@ -82,4 +82,35 @@ describe("settings bridge", () => {
     });
     await expect(getSettings()).resolves.toEqual(DEFAULT_SETTINGS);
   });
+
+  it("preserves CUA diagnostics and control sequence numbers from the host", async () => {
+    const status = {
+      available: true,
+      suspended: false,
+      version: "0.1.0",
+      sessionActive: true,
+      sessionsStarted: 2,
+      restarts: 1,
+      calls: 9,
+      timeouts: 1,
+      controlSeq: 14,
+      lease: { runId: "run-a", conversationId: "conv-a", actions: 3 },
+      lastCall: { action: "click", ok: true, elapsedMs: 42 },
+      lastError: {
+        code: "timeout",
+        stage: "response",
+        action: "type_text",
+        fatal: true,
+        message: "Timed out waiting for the CUA driver after 90s.",
+      },
+    };
+    invokeMock.mockResolvedValueOnce(status);
+    await expect(getCuaStatus()).resolves.toEqual(status);
+
+    invokeMock.mockResolvedValueOnce({ suspended: true, seq: 15 });
+    await expect(takeControl()).resolves.toEqual({ suspended: true, seq: 15 });
+
+    invokeMock.mockResolvedValueOnce({ suspended: false, seq: 16 });
+    await expect(resumeControl()).resolves.toEqual({ suspended: false, seq: 16 });
+  });
 });
