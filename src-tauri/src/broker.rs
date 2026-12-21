@@ -1147,6 +1147,23 @@ struct DesktopCallPolicy {
     foreground: bool,
 }
 
+fn collect_string_values(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => out.push(text.clone()),
+        Value::Array(items) => {
+            for item in items {
+                collect_string_values(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                collect_string_values(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn desktop_control_policy(action: &str, args: &Value) -> Result<DesktopCallPolicy, String> {
     if let Some(target) = args.get("target") {
         if target.get("kind").and_then(Value::as_str) == Some("desktop") {
@@ -1195,20 +1212,30 @@ fn desktop_control_policy(action: &str, args: &Value) -> Result<DesktopCallPolic
         }
     }
     if action == "hotkey" {
+        let mut strings = Vec::new();
+        collect_string_values(args, &mut strings);
+        let chord = strings
+            .iter()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join("+");
         let serialized = serde_json::to_string(args)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        for blocked in [
+        let shell_key = chord
+            .split('+')
+            .any(|key| matches!(key.trim(), "win" | "meta" | "super"));
+        let blocked_chord = [
             "win+",
             "alt+tab",
             "alt+f4",
             "ctrl+alt+del",
             "ctrl+shift+esc",
-        ] {
-            if serialized.contains(blocked) {
-                policy.always_approve = true;
-                break;
-            }
+        ]
+        .iter()
+        .any(|blocked| chord.contains(blocked) || serialized.contains(blocked));
+        if shell_key || blocked_chord {
+            policy.always_approve = true;
         }
     }
     Ok(policy)
