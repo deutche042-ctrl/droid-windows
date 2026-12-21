@@ -8,6 +8,8 @@ interface ComposerProps {
   onCancel: () => void | Promise<void>;
   running: boolean;
   sending: boolean;
+  /** True while the user holds desktop control; sending is blocked until they return it. */
+  suspended?: boolean;
   placeholder?: string;
   /** Key used to keep an independent draft and attachment list per conversation. */
   draftKey?: string;
@@ -80,6 +82,7 @@ export function Composer({
   onCancel,
   running,
   sending,
+  suspended = false,
   placeholder = "Message Droid",
   draftKey = "default",
   droppedFiles,
@@ -227,7 +230,12 @@ export function Composer({
   const handleSend = async (): Promise<void> => {
     const key = draftKey;
     const entry = storeRef.current[key] ?? EMPTY_DRAFT;
-    if ((entry.draft.trim().length === 0 && entry.attachments.length === 0) || busy || reading) {
+    if (
+      suspended ||
+      (entry.draft.trim().length === 0 && entry.attachments.length === 0) ||
+      busy ||
+      reading
+    ) {
       return;
     }
     const text = entry.draft.trim();
@@ -388,8 +396,12 @@ export function Composer({
               type="submit"
               className="composer__send"
               aria-label="Send message"
-              title="Send message (Enter)"
-              disabled={(draft.trim().length === 0 && attachments.length === 0) || reading}
+              title={suspended ? "Return control to send" : "Send message (Enter)"}
+              disabled={
+                suspended ||
+                (draft.trim().length === 0 && attachments.length === 0) ||
+                reading
+              }
             >
               <SendIcon size={19} />
             </button>
@@ -399,9 +411,11 @@ export function Composer({
       <p className="composer__hint">
         {reading
           ? "Reading attachments…"
-          : busy
-            ? "Droid is working… press Stop to cancel"
-            : "Enter to send · Shift+Enter for a new line · Ctrl+K to focus · Drop or paste files"}
+          : suspended
+            ? "Desktop control is taken by the user. Return control to send."
+            : busy
+              ? "Droid is working… press Stop to cancel"
+              : "Enter to send · Shift+Enter for a new line · Ctrl+K to focus · Drop or paste files"}
       </p>
     </form>
   );

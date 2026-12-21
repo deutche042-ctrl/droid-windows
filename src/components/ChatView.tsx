@@ -15,6 +15,7 @@ interface ChatViewProps {
   runtimeKind: ChatService["kind"];
   running: boolean;
   sending: boolean;
+  controlSuspended?: boolean;
   toolActivity?: { name: string; description: string } | null;
   sendError: string | null;
   retryableMessageIds: string[];
@@ -35,9 +36,11 @@ const STARTER_PROMPTS = [
 function EmptyChat({
   runtimeKind,
   onSend,
+  disabled,
 }: {
   runtimeKind: ChatService["kind"];
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
+  disabled: boolean;
 }) {
   return (
     <div className="empty-chat">
@@ -55,7 +58,14 @@ function EmptyChat({
       <div className="starter-list" aria-label="Try saying">
         <h3 className="starter-list__heading">Try saying</h3>
         {STARTER_PROMPTS.map((prompt) => (
-          <button key={prompt} type="button" className="starter-card" onClick={() => void onSend(prompt, [])}>
+          <button
+            key={prompt}
+            type="button"
+            className="starter-card"
+            disabled={disabled}
+            title={disabled ? "Return control to send" : undefined}
+            onClick={() => void onSend(prompt, [])}
+          >
             <span className="starter-card__spark" aria-hidden="true">
               ✦
             </span>
@@ -103,6 +113,7 @@ export function ChatView({
   runtimeKind,
   running,
   sending,
+  controlSuspended = false,
   toolActivity = null,
   sendError,
   retryableMessageIds,
@@ -210,7 +221,9 @@ export function ChatView({
 
   let content: ReactNode;
   if (selectedConversationId === null) {
-    content = <EmptyChat runtimeKind={runtimeKind} onSend={onSend} />;
+    content = (
+      <EmptyChat runtimeKind={runtimeKind} onSend={onSend} disabled={controlSuspended} />
+    );
   } else if (conversationState === "loading") {
     content = (
       <div className="chat-state" role="status">
@@ -229,7 +242,9 @@ export function ChatView({
       </div>
     );
   } else if (conversation === null) {
-    content = <EmptyChat runtimeKind={runtimeKind} onSend={onSend} />;
+    content = (
+      <EmptyChat runtimeKind={runtimeKind} onSend={onSend} disabled={controlSuspended} />
+    );
   } else if (conversation.messages.length === 0) {
     content = (
       <div className="empty-conversation">
@@ -323,6 +338,7 @@ export function ChatView({
         onCancel={onCancel}
         running={running}
         sending={sending}
+        suspended={controlSuspended}
         droppedFiles={droppedFiles}
         onDroppedFilesConsumed={() => setDroppedFiles(undefined)}
       />

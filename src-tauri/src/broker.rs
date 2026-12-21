@@ -73,6 +73,28 @@ impl ApprovalManager {
         }
     }
 
+    /// Denies every approval currently waiting on the user (Take Control).
+    /// Waiters wake with `Some(false)`; their own cleanup emits
+    /// `approval-settled` and removes the entry. Returns how many were denied.
+    pub fn deny_all(&self) -> usize {
+        let slots: Vec<ApprovalSlot> = match self.pending.lock() {
+            Ok(map) => map.values().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().values().cloned().collect(),
+        };
+        let mut denied = 0;
+        for slot in slots {
+            let (lock, cvar) = &*slot;
+            if let Ok(mut value) = lock.lock() {
+                if value.is_none() {
+                    *value = Some(false);
+                    denied += 1;
+                }
+                cvar.notify_all();
+            }
+        }
+        denied
+    }
+
     pub fn request(
         &self,
         app_handle: &Option<AppHandle>,
@@ -1487,6 +1509,39 @@ mod tests {
         assert_eq!(allowed.get("ok").and_then(Value::as_bool), Some(true));
         drop(handle);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn deny_all_wakes_every_pending_approval_as_denied() {
+        let manager = Arc::new(ApprovalManager::new());
+        let first: ApprovalSlot = Arc::new((Mutex::new(None), Condvar::new()));
+        let second: ApprovalSlot = Arc::new((Mutex::new(None), Condvar::new()));
+        {
+            let mut map = manager.pending.lock().expect("pending");
+            map.insert("approval-a".to_string(), first.clone());
+            map.insert("approval-b".to_string(), second.clone());
+        }
+        let waiters: Vec<_> = [first.clone(), second.clone()]
+            .into_iter()
+            .map(|slot| {
+                std::thread::spawn(move || {
+                    let (lock, cvar) = &*slot;
+                    let guard = lock.lock().expect("approval lock");
+                    let (guard, _) = cvar
+                        .wait_timeout_while(guard, Duration::from_secs(5), |value| {
+                            value.is_none()
+                        })
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *guard
+                })
+            })
+            .collect();
+        assert_eq!(manager.deny_all(), 2);
+        for waiter in waiters {
+            assert_eq!(waiter.join().expect("waiter"), Some(false));
+        }
+        // Already-decided approvals are not counted again.
+        assert_eq!(manager.deny_all(), 0);
     }
 
     #[test]

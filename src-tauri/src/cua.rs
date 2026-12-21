@@ -192,9 +192,7 @@ impl CuaSession {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("CUA driver rejected the MCP handshake.");
-            return Err(self.decorate(format!(
-                "CUA driver handshake failed: {message}"
-            )));
+            return Err(self.decorate(format!("CUA driver handshake failed: {message}")));
         }
         let notify_result = write_line(
             self.writer_mut()?,
@@ -231,7 +229,12 @@ impl CuaSession {
         !self.closed && matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn call(&mut self, action: &str, args: &Value, timeout: Duration) -> Result<Value, CuaCallError> {
+    fn call(
+        &mut self,
+        action: &str,
+        args: &Value,
+        timeout: Duration,
+    ) -> Result<Value, CuaCallError> {
         if self.closed {
             return Err(CuaCallError::fatal(
                 "The CUA driver session is closed.".to_string(),
@@ -855,9 +858,7 @@ mod tests {
         assert!(busy.contains("busy"));
         assert!(controller.acquire_task_lease("run-a", "conv-b").is_err());
         assert!(controller.release_task_lease("run-b").is_none());
-        let released = controller
-            .release_task_lease("run-a")
-            .expect("released");
+        let released = controller.release_task_lease("run-a").expect("released");
         assert!(released > first.seq);
         assert!(controller.lease().is_none());
         let second = controller
@@ -985,7 +986,11 @@ rl.on("line", (line) => {
             return;
         };
         let result = session
-            .call("get_window_state", &json!({"pid": 1, "window_id": 2}), CALL_TIMEOUT)
+            .call(
+                "get_window_state",
+                &json!({"pid": 1, "window_id": 2}),
+                CALL_TIMEOUT,
+            )
             .expect("mcp result");
         let blocks = content_blocks(&result);
         assert_eq!(blocks[0]["text"], "window state");
@@ -1112,7 +1117,9 @@ rl.on("line", (line) => {
             .call("click", &json!({}), Duration::from_millis(300))
             .expect_err("slow call must time out");
         assert!(error.fatal);
-        assert!(error.message.contains("Timed out waiting for the CUA driver"));
+        assert!(error
+            .message
+            .contains("Timed out waiting for the CUA driver"));
         assert!(started.elapsed() >= Duration::from_millis(250));
         let _ = std::fs::remove_dir_all(&script_dir);
     }

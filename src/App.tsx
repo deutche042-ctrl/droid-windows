@@ -355,9 +355,19 @@ export default function App({ service: injectedService }: AppProps = {}) {
           </div>
           <div className="topbar__actions">
             {controlSuspended && (
-              <button type="button" className="secondary-button control-button" onClick={handleResumeControl}>
-                Return control
-              </button>
+              <>
+                <span className="control-chip" role="status">
+                  <span className="control-chip__dot" aria-hidden="true" />
+                  You have control
+                </span>
+                <button
+                  type="button"
+                  className="secondary-button control-button"
+                  onClick={handleResumeControl}
+                >
+                  Return control
+                </button>
+              </>
             )}
             {controlActive && !controlSuspended && (
               <button type="button" className="control-button control-button--take" onClick={handleTakeControl}>
@@ -410,6 +420,7 @@ export default function App({ service: injectedService }: AppProps = {}) {
               runtimeKind={service.kind}
               running={controller.running}
               sending={controller.sending}
+              controlSuspended={controlSuspended}
               toolActivity={controller.toolActivity}
               sendError={controller.sendError}
               retryableMessageIds={controller.retryableMessageIds}

@@ -41,6 +41,7 @@ function renderChat(overrides: Partial<{
   runtimeKind: ChatService["kind"];
   running: boolean;
   sending: boolean;
+  controlSuspended: boolean;
   toolActivity: { name: string; description: string } | null;
   sendError: string | null;
   retryableMessageIds: string[];
@@ -64,6 +65,7 @@ function renderChat(overrides: Partial<{
       runtimeKind={overrides.runtimeKind ?? "host"}
       running={overrides.running ?? false}
       sending={overrides.sending ?? false}
+      controlSuspended={overrides.controlSuspended ?? false}
       toolActivity={overrides.toolActivity ?? null}
       sendError={overrides.sendError ?? null}
       retryableMessageIds={overrides.retryableMessageIds ?? []}
@@ -83,6 +85,17 @@ describe("ChatView", () => {
     expect(screen.getByText("Hi, I'm Droid.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Summarize a document for me/ }));
     expect(onSend).toHaveBeenCalledWith("Summarize a document for me", []);
+  });
+
+  it("disables starter prompts and composer sends while the user holds control", () => {
+    const { onSend } = renderChat({ controlSuspended: true });
+    const starter = screen.getByRole("button", { name: /Summarize a document for me/ });
+    expect(starter).toBeDisabled();
+    fireEvent.click(starter);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(
+      screen.getByText("Desktop control is taken by the user. Return control to send."),
+    ).toBeInTheDocument();
   });
 
   it("labels preview and unavailable runtimes honestly", () => {

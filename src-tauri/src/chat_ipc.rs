@@ -148,8 +148,11 @@ pub fn cua_status(runtime: State<'_, PiRuntime>) -> serde_json::Value {
 }
 
 #[tauri::command]
-pub fn cua_take_control(runtime: State<'_, PiRuntime>) -> serde_json::Value {
-    runtime.cua_take_control()
+pub async fn cua_take_control(runtime: State<'_, PiRuntime>) -> Result<serde_json::Value, String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.cua_take_control())
+        .await
+        .map_err(|_| "Take Control task failed.".to_string())
 }
 
 #[tauri::command]

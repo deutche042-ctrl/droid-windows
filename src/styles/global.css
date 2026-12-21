@@ -881,6 +881,32 @@ body {
   font: 600 var(--droid-type-body-small) var(--droid-font-ui);
 }
 
+.control-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--call);
+  border-radius: var(--droid-radius-pill);
+  background: var(--pick);
+  color: var(--pick-text);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+  white-space: nowrap;
+}
+
+.control-chip__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--call);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--call) 22%, transparent);
+}
+
+.starter-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .icon-button {
   flex: none;
   width: 40px;

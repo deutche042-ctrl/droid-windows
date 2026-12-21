@@ -583,22 +583,79 @@ impl PiRuntime {
     }
 
     pub fn cua_take_control(&self) -> Value {
-        let inner = self.lock();
-        let revoked = inner.cua.lease();
-        let seq = inner.cua.take_control();
-        let app = inner.app_handle.clone();
-        drop(inner);
+        let (seq, revoked, app, denied, active_info) = {
+            let mut inner = self.lock();
+            let revoked = inner.cua.lease();
+            let seq = inner.cua.take_control();
+            let denied = inner.approvals.deny_all();
+            let app = inner.app_handle.clone();
+            let active_info = inner.active.as_mut().map(|active| {
+                active.cancelled.store(true, Ordering::SeqCst);
+                let _ = active.stdin.write_all(b"{\"type\":\"cancel\"}\n");
+                let _ = active.stdin.flush();
+                (
+                    active.run_id.clone(),
+                    active.conversation_id.clone(),
+                    active.control.clone(),
+                )
+            });
+            (seq, revoked, app, denied, active_info)
+        };
+
+        // Take Control must never leave the agent running in the background
+        // while the user works. Wait for the cancelled run to confirm, then
+        // force-kill its process tree if it did not.
+        let mut cancel_confirmed: Option<bool> = None;
+        if let Some((run_id, _, control)) = &active_info {
+            let (done_lock, done_cvar) = &**control;
+            let guard = done_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (guard, _) = done_cvar
+                .wait_timeout_while(guard, CANCEL_WAIT, |done| !*done)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let confirmed = *guard;
+            drop(guard);
+            cancel_confirmed = Some(confirmed);
+            if !confirmed {
+                let mut inner = self.lock();
+                if let Some(active) = inner.active.as_mut() {
+                    if active.run_id == *run_id {
+                        active.tree.terminate();
+                        let _ = active.child.kill();
+                        let _ = active.child.wait();
+                    }
+                }
+            }
+        }
+
+        let cancelled_run_id = active_info
+            .as_ref()
+            .map(|(run_id, _, _)| run_id.clone())
+            .or_else(|| revoked.as_ref().map(|lease| lease.run_id.clone()));
+        let cancelled_conversation_id = active_info
+            .as_ref()
+            .map(|(_, conversation_id, _)| conversation_id.clone())
+            .or_else(|| revoked.as_ref().map(|lease| lease.conversation_id.clone()));
         emit_control_state(
             &app,
             json!({
                 "active": false,
                 "suspended": true,
-                "runId": revoked.as_ref().map(|lease| lease.run_id.clone()),
-                "conversationId": revoked.as_ref().map(|lease| lease.conversation_id.clone()),
+                "runId": &cancelled_run_id,
+                "conversationId": &cancelled_conversation_id,
                 "seq": seq,
             }),
         );
-        json!({"suspended": true, "seq": seq})
+        json!({
+            "suspended": true,
+            "seq": seq,
+            "cancelledRunId": cancelled_run_id,
+            "cancelledConversationId": cancelled_conversation_id,
+            "cancelled": active_info.is_some(),
+            "cancelConfirmed": cancel_confirmed,
+            "deniedApprovals": denied,
+        })
     }
 
     pub fn cua_resume(&self) -> Value {
@@ -844,6 +901,12 @@ impl PiRuntime {
     }
 
     pub fn send_message(&self, input: SendMessageInput) -> Result<SendMessageResponse, String> {
+        if self.lock().cua.suspended() {
+            return Err(
+                "Desktop control is taken by the user. Choose Return control before sending another message."
+                    .to_string(),
+            );
+        }
         let text = input.text.trim().to_string();
         if text.is_empty() && input.attachments.is_empty() {
             return Err("Message is empty.".to_string());
@@ -2260,6 +2323,88 @@ mod tests {
                 .expect("assistant message");
             assert_eq!(message.status, "stopped");
             assert!(!contains_file_named(&root, "pi.pid"));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn take_control_cancels_active_run_and_blocks_sends_until_resume() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _env = TestEnvGuard::set("MOCK_PI_SPAWN_CHILD", "1");
+            let root = temp_root("take-control");
+            let runtime = runtime_with_mock(&root);
+            let conversation = runtime.create_conversation().expect("create conversation");
+            let response = send_slow_turn(&runtime, &conversation.id);
+            let run_dir = {
+                let inner = runtime.lock();
+                inner.active.as_ref().expect("active run").run_dir.clone()
+            };
+            assert!(wait_for_file(
+                &run_dir.join("pi.pid"),
+                Duration::from_secs(20)
+            ));
+            let _ = wait_for_assistant(
+                &runtime,
+                &conversation.id,
+                &response.assistant_message_id,
+                Duration::from_secs(20),
+                |message| message.text.contains("Partial"),
+            );
+
+            let took = runtime.cua_take_control();
+            assert_eq!(took.get("suspended").and_then(Value::as_bool), Some(true));
+            assert_eq!(took.get("cancelled").and_then(Value::as_bool), Some(true));
+            assert_eq!(
+                took.get("cancelConfirmed").and_then(Value::as_bool),
+                Some(true)
+            );
+            assert_eq!(
+                took.get("cancelledRunId").and_then(Value::as_str),
+                Some(response.run_id.as_str())
+            );
+            assert_eq!(
+                took.get("cancelledConversationId").and_then(Value::as_str),
+                Some(conversation.id.as_str())
+            );
+            assert_eq!(
+                took.get("deniedApprovals").and_then(Value::as_u64),
+                Some(0)
+            );
+            assert!(took.get("seq").and_then(Value::as_u64).unwrap_or(0) > 0);
+            assert!(runtime.lock().active.is_none());
+            assert!(!run_dir.exists());
+            let message = runtime
+                .get_conversation(&conversation.id)
+                .expect("conversation")
+                .messages
+                .into_iter()
+                .find(|message| message.id == response.assistant_message_id)
+                .expect("assistant message");
+            assert_eq!(message.status, "stopped");
+
+            let blocked = runtime
+                .send_message(SendMessageInput {
+                    conversation_id: conversation.id.clone(),
+                    text: "hello while suspended".to_string(),
+                    attachments: Vec::new(),
+                })
+                .expect_err("suspended control must block sends");
+            assert!(blocked.contains("taken by the user"));
+            assert_eq!(
+                runtime.cua_status().get("suspended").and_then(Value::as_bool),
+                Some(true)
+            );
+
+            let resumed = runtime.cua_resume();
+            assert_eq!(resumed.get("suspended").and_then(Value::as_bool), Some(false));
+            let took_seq = took.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            let resumed_seq = resumed.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            assert!(resumed_seq > took_seq);
+            assert_eq!(
+                runtime.cua_status().get("suspended").and_then(Value::as_bool),
+                Some(false)
+            );
             let _ = fs::remove_dir_all(root);
         }
 

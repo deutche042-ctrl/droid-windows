@@ -11,6 +11,7 @@ function renderComposer(overrides: Partial<{
   onCancel: Mock<() => void>;
   running: boolean;
   sending: boolean;
+  suspended: boolean;
 }> = {}) {
   const onSend = overrides.onSend ?? vi.fn<SendHandler>(async () => ({ ok: true }));
   const onCancel = overrides.onCancel ?? vi.fn<() => void>();
@@ -20,6 +21,7 @@ function renderComposer(overrides: Partial<{
       onCancel={onCancel}
       running={overrides.running ?? false}
       sending={overrides.sending ?? false}
+      suspended={overrides.suspended ?? false}
     />,
   );
   return { ...utils, onSend, onCancel };
@@ -147,6 +149,21 @@ describe("Composer", () => {
     expect(document.activeElement).not.toBe(textarea);
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(document.activeElement).toBe(textarea);
+  });
+
+  it("blocks sending while the user holds desktop control", () => {
+    const { onSend } = renderComposer({ suspended: true });
+    const textarea = screen.getByLabelText("Message Droid");
+    fireEvent.change(textarea, { target: { value: "hold on" } });
+    const send = screen.getByRole("button", { name: "Send message" });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", "Return control to send");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textarea).toHaveValue("hold on");
+    expect(
+      screen.getByText("Desktop control is taken by the user. Return control to send."),
+    ).toBeInTheDocument();
   });
 
   it("shows Stop generating while busy and calls onCancel", () => {
