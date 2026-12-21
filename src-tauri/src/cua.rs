@@ -369,6 +369,35 @@ fn wait_for_response(
     }
 }
 
+pub fn content_blocks(value: &Value) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if let Some(items) = value.get("content").and_then(Value::as_array) {
+        for item in items {
+            match item.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str) {
+                        blocks.push(json!({"type": "text", "text": text}));
+                    }
+                }
+                Some("image") => {
+                    if let (Some(data), Some(mime)) = (
+                        item.get("data").and_then(Value::as_str),
+                        item.get("mimeType").and_then(Value::as_str),
+                    ) {
+                        blocks.push(json!({"type": "image", "data": data, "mimeType": mime}));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if blocks.is_empty() {
+        let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
+        blocks.push(json!({"type": "text", "text": text}));
+    }
+    blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,31 +570,4 @@ rl.on("line", (line) => {
     }
 }
 
-pub fn content_blocks(value: &Value) -> Vec<Value> {
-    let mut blocks = Vec::new();
-    if let Some(items) = value.get("content").and_then(Value::as_array) {
-        for item in items {
-            match item.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    if let Some(text) = item.get("text").and_then(Value::as_str) {
-                        blocks.push(json!({"type": "text", "text": text}));
-                    }
-                }
-                Some("image") => {
-                    if let (Some(data), Some(mime)) = (
-                        item.get("data").and_then(Value::as_str),
-                        item.get("mimeType").and_then(Value::as_str),
-                    ) {
-                        blocks.push(json!({"type": "image", "data": data, "mimeType": mime}));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    if blocks.is_empty() {
-        let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_string());
-        blocks.push(json!({"type": "text", "text": text}));
-    }
-    blocks
-}
+

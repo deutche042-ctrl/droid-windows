@@ -4,7 +4,7 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let bytes = input.trim().as_bytes();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("Attachment data is not valid base64.".to_string());
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);

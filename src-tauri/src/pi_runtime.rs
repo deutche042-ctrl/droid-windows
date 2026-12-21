@@ -151,7 +151,7 @@ struct ActiveRun {
     cancelled: Arc<AtomicBool>,
     control: RunControl,
     run_dir: PathBuf,
-    broker: Option<BrokerHandle>,
+    _broker: Option<BrokerHandle>,
 }
 
 struct Inner {
@@ -1184,7 +1184,7 @@ impl PiRuntime {
             cancelled: cancelled.clone(),
             control: control.clone(),
             run_dir: run_dir.clone(),
-            broker: Some(broker),
+            _broker: Some(broker),
         });
         let handle = inner.app_handle.clone();
         drop(inner);
@@ -1716,7 +1716,7 @@ mod tests {
             cancelled,
             control: control.clone(),
             run_dir: run_dir.clone(),
-            broker: None,
+            _broker: None,
         });
         let cleanup_dir = run_dir.clone();
         let cleanup_control = control.clone();

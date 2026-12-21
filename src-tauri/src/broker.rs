@@ -36,8 +36,10 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(60);
 
 static APPROVAL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+type ApprovalSlot = Arc<(Mutex<Option<bool>>, Condvar)>;
+
 pub struct ApprovalManager {
-    pending: Mutex<HashMap<String, Arc<(Mutex<Option<bool>>, Condvar)>>>,
+    pending: Mutex<HashMap<String, ApprovalSlot>>,
 }
 
 impl Default for ApprovalManager {
