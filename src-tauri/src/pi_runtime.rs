@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::broker::{self, ApprovalManager, BrokerHandle};
-use crate::cua::CuaController;
+use crate::cua::{CuaController, LeaseExpiry};
 use crate::logging;
 use crate::process_tree::ProcessTree;
 use crate::provider::{
@@ -35,6 +35,9 @@ const MAX_ATTACHMENTS: usize = 10;
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
 const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_LAST_MAX_CHARS: usize = 300;
+/// How often the background watcher checks whether the task-scoped desktop
+/// control lease has been idle past its TTL and should release the glow.
+const CUA_LEASE_SWEEP_INTERVAL: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,6 +272,49 @@ fn emit_control_state(handle: &Option<AppHandle>, payload: Value) {
     }
 }
 
+/// Expire the desktop-control lease if its idle deadline elapsed and emit the
+/// terminal `control-state` event once. Callers share this helper so status,
+/// turn streaming and the background watcher all report the same expiry.
+fn sweep_idle_cua_lease(inner: &Arc<Mutex<Inner>>) -> Option<crate::cua::LeaseExpiry> {
+    let (expired, handle) = {
+        let inner = inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (inner.cua.expire_idle_lease(), inner.app_handle.clone())
+    };
+    if let Some(expired) = &expired {
+        emit_control_state(
+            &handle,
+            json!({
+                "active": false,
+                "suspended": false,
+                "expired": true,
+                "runId": expired.run_id,
+                "conversationId": expired.conversation_id,
+                "seq": expired.seq,
+            }),
+        );
+    }
+    expired
+}
+
+/// Keep the edge-glow/task lease from outliving its idle TTL even when the
+/// agent streams nothing and the settings panel is closed. The thread holds
+/// only a `Weak` reference and exits after the runtime is dropped.
+fn spawn_cua_lease_watcher(inner: Arc<Mutex<Inner>>) {
+    let weak = Arc::downgrade(&inner);
+    drop(inner);
+    let _ = thread::Builder::new()
+        .name("droid-cua-lease-watcher".to_string())
+        .spawn(move || loop {
+            thread::sleep(CUA_LEASE_SWEEP_INTERVAL);
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            let _ = sweep_idle_cua_lease(&inner);
+        });
+}
+
 fn message_event(run_id: &str, conversation_id: &str, message: &ChatMessage) -> Value {
     json!({
         "type": "message",
@@ -405,7 +451,9 @@ impl PiRuntime {
             .map(|dir| dir.join("pi-runtime"))
             .unwrap_or_else(|_| PathBuf::from("resources").join("pi-runtime"));
         let paths = RuntimePaths::new(&resource_root, &local_data_root());
-        Self::from_paths(paths, Some(app.handle().clone()))
+        let runtime = Self::from_paths(paths, Some(app.handle().clone()));
+        spawn_cua_lease_watcher(Arc::clone(&runtime.inner));
+        runtime
     }
 
     pub fn from_paths(paths: RuntimePaths, app_handle: Option<AppHandle>) -> Self {
@@ -572,28 +620,17 @@ impl PiRuntime {
         approvals.respond(id, approved)
     }
 
+    pub fn expire_idle_cua_lease(&self) -> Option<LeaseExpiry> {
+        sweep_idle_cua_lease(&self.inner)
+    }
+
     pub fn cua_status(&self) -> Value {
+        let _ = self.expire_idle_cua_lease();
         let inner = self.lock();
-        let expired = inner.cua.expire_idle_lease();
-        let handle = inner.app_handle.clone();
         let mut status = inner.cua.status();
         if let Some(obj) = status.as_object_mut() {
             obj.insert("available".to_string(), Value::Bool(inner.cua.available()));
             obj.insert("suspended".to_string(), Value::Bool(inner.cua.suspended()));
-        }
-        drop(inner);
-        if let Some(expired) = expired {
-            emit_control_state(
-                &handle,
-                json!({
-                    "active": false,
-                    "suspended": false,
-                    "expired": true,
-                    "runId": expired.run_id,
-                    "conversationId": expired.conversation_id,
-                    "seq": expired.seq,
-                }),
-            );
         }
         status
     }
@@ -1368,20 +1405,7 @@ impl PiRuntime {
 
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
-            let expired_lease = self.lock().cua.expire_idle_lease();
-            if let Some(expired) = expired_lease {
-                emit_control_state(
-                    &handle,
-                    json!({
-                        "active": false,
-                        "suspended": false,
-                        "expired": true,
-                        "runId": expired.run_id,
-                        "conversationId": expired.conversation_id,
-                        "seq": expired.seq,
-                    }),
-                );
-            }
+            let _ = self.expire_idle_cua_lease();
             if line.trim().is_empty() {
                 continue;
             }
@@ -1710,6 +1734,32 @@ mod tests {
         assert_eq!(status.state, "ready");
         assert_eq!(status.pi_version.as_deref(), Some("1.10.0"));
         assert!(!status.provider_configured);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lease_sweeper_expires_idle_cua_lease_once() {
+        let root = temp_root("lease-sweep");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let cua = Arc::new(CuaController::with_lease_ttl(
+            root.join("missing-cua-driver.exe"),
+            Duration::from_millis(25),
+        ));
+        let lease = cua
+            .acquire_task_lease("run-sweep", "conv-sweep")
+            .expect("lease");
+        runtime.lock().cua = cua;
+        assert!(runtime.expire_idle_cua_lease().is_none());
+        std::thread::sleep(Duration::from_millis(60));
+        let expired = runtime
+            .expire_idle_cua_lease()
+            .expect("idle lease should expire");
+        assert_eq!(expired.run_id, "run-sweep");
+        assert_eq!(expired.conversation_id, "conv-sweep");
+        assert!(expired.seq > lease.seq);
+        assert!(runtime.expire_idle_cua_lease().is_none());
+        assert!(runtime.lock().cua.lease().is_none());
         let _ = fs::remove_dir_all(root);
     }
 
