@@ -21,6 +21,39 @@ interface ApprovalModalProps {
 export function ApprovalModal({ request, busy = false, onApprove, onDeny }: ApprovalModalProps) {
   const approveRef = useRef<HTMLButtonElement>(null);
   const denyRef = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLElement>(null);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const active = request !== null;
+
+  useEffect(() => {
+    if (!active) {
+      return undefined;
+    }
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = modalRef.current;
+    const scrim = dialog?.parentElement ?? null;
+    const parent = scrim?.parentElement ?? null;
+    const inerted: HTMLElement[] = [];
+    if (parent !== null) {
+      for (const child of Array.from(parent.children)) {
+        if (child === scrim || !(child instanceof HTMLElement)) {
+          continue;
+        }
+        if (!child.hasAttribute("inert")) {
+          child.setAttribute("inert", "");
+          inerted.push(child);
+        }
+      }
+    }
+    return () => {
+      for (const element of inerted) {
+        element.removeAttribute("inert");
+      }
+      previouslyFocused?.focus();
+    };
+  }, [active]);
 
   useEffect(() => {
     if (request !== null) {
@@ -47,18 +80,31 @@ export function ApprovalModal({ request, busy = false, onApprove, onDeny }: Appr
   return (
     <div className="modal-scrim approval-scrim" role="presentation">
       <section
+        ref={modalRef}
         className="approval-modal"
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="approval-heading"
+        aria-describedby="approval-description"
+        tabIndex={-1}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
-            onDeny();
+            if (!busyRef.current) {
+              onDeny();
+            }
           } else if (event.key === "Tab") {
             const first = denyRef.current;
             const last = approveRef.current;
-            if (first === null || last === null) {
+            if (
+              busyRef.current ||
+              first === null ||
+              last === null ||
+              first.disabled ||
+              last.disabled
+            ) {
+              event.preventDefault();
+              modalRef.current?.focus();
               return;
             }
             if (event.shiftKey && document.activeElement === first) {
@@ -82,7 +128,9 @@ export function ApprovalModal({ request, busy = false, onApprove, onDeny }: Appr
             </p>
           </div>
         </div>
-        <p className="approval-modal__description">{request.description}</p>
+        <p id="approval-description" className="approval-modal__description">
+          {request.description}
+        </p>
         {detailsText.length > 0 && <pre className="approval-modal__details">{detailsText}</pre>}
         <div className="approval-modal__actions">
           <button ref={denyRef} type="button" className="secondary-button" disabled={busy} onClick={onDeny}>

@@ -2770,3 +2770,31 @@ a:focus-visible {
     border-color: Highlight;
   }
 }
+
+/* Round 14 — reduce all non-essential motion and keep interactive Dash keyboard-visible. */
+.dash__canvas:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+  border-radius: 8px;
+}
+
+@media (max-width: 560px) {
+  .topbar__subtitle {
+    display: none;
+  }
+
+  .control-chip {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

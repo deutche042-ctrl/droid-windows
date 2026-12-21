@@ -42,4 +42,19 @@ describe("global stylesheet accessibility regressions", () => {
     const rule = /\.composer__input:focus-visible\s*\{([^}]*)\}/s.exec(forced)?.[1] ?? "";
     expect(rule).toMatch(/outline:\s*2px solid Highlight/);
   });
+
+  it("reduces every animation and transition when the user requests reduced motion", () => {
+    const reduced = css.slice(css.lastIndexOf("@media (prefers-reduced-motion: reduce)"));
+    expect(reduced).toMatch(/\*,\s*\*::before,\s*\*::after\s*\{([^}]*)\}/s);
+    const universal = /\*,\s*\*::before,\s*\*::after\s*\{([^}]*)\}/s.exec(reduced)?.[1] ?? "";
+    expect(universal).toMatch(/animation-duration:\s*0\.01ms\s*!important/);
+    expect(universal).toMatch(/animation-iteration-count:\s*1\s*!important/);
+    expect(universal).toMatch(/transition-duration:\s*0\.01ms\s*!important/);
+    expect(universal).toMatch(/scroll-behavior:\s*auto\s*!important/);
+  });
+
+  it("keeps the interactive Dash canvas keyboard-visible", () => {
+    const rule = /\.dash__canvas:focus-visible\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/outline:\s*2px solid var\(--ring\)/);
+  });
 });

@@ -417,6 +417,11 @@ export function Dash({
     };
   }, [size]);
 
+  const activate = (): void => {
+    rigRef.current?.poke();
+    onPoke?.();
+  };
+
   return (
     <span
       className={className === undefined ? "dash" : `dash ${className}`}
@@ -430,11 +435,15 @@ export function Dash({
         aria-label={label}
         aria-hidden={label === undefined ? "true" : undefined}
         className="dash__canvas"
-        onClick={
+        tabIndex={interactive ? 0 : undefined}
+        onClick={interactive ? activate : undefined}
+        onKeyDown={
           interactive
-            ? () => {
-                rigRef.current?.poke();
-                onPoke?.();
+            ? (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  activate();
+                }
               }
             : undefined
         }

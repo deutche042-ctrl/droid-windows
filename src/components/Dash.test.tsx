@@ -50,6 +50,11 @@ describe("Dash", () => {
 
     fireEvent.click(canvas);
     expect(onPoke).toHaveBeenCalledTimes(1);
+    expect(canvas).toHaveAttribute("tabindex", "0");
+
+    fireEvent.keyDown(canvas, { key: "Enter" });
+    fireEvent.keyDown(canvas, { key: " " });
+    expect(onPoke).toHaveBeenCalledTimes(3);
   });
 
   it("hides the canvas from assistive tech and ignores clicks when decorative", () => {
@@ -60,7 +65,9 @@ describe("Dash", () => {
     expect(canvas).toHaveAttribute("aria-hidden", "true");
     expect(canvas).not.toHaveAttribute("role");
     if (canvas !== null) {
+      expect(canvas).not.toHaveAttribute("tabindex");
       fireEvent.click(canvas);
+      fireEvent.keyDown(canvas, { key: "Enter" });
     }
     expect(onPoke).not.toHaveBeenCalled();
   });
