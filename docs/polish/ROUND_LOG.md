@@ -47,3 +47,176 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 ## Execution entries
 
 (Each completed round is appended with changed files, commit SHA, hosted CI run/job results, and unverified claims.)
+
+### Round 1 — Session model and mutation APIs (`0adcba7`)
+
+- **Implemented:** persisted `named` and `archived` flags with serde defaults; `rename`, `set_pinned`,
+  `archive`, and `delete` conversation APIs; auto-title respects manual rename; delete removes Pi session
+  mapping, uploads directory and workspace directory, and is rejected while the conversation has an active run.
+- **Files:** `src-tauri/src/store.rs`, `src-tauri/src/chat_ipc.rs`, `src-tauri/src/pi_runtime.rs`,
+  `src/lib/chat/types.ts`, `src/lib/chat/hostService.ts`, `src-tauri/src/main.rs` / command registration.
+- **Coverage:** Rust store/session tests and TypeScript host-service tests added; hosted CI green before Round 2.
+- **Unverified:** no interactive installed-app session-management test; covered by unit tests only.
+
+### Round 2 — Sidebar row actions, inline rename, archived section, delete confirmation (`dc306e5`)
+
+- **Implemented:** hover/focus three-dot menu and right-click context menu with Escape, outside-click and
+  focus return; inline rename with Enter/Escape/blur handling; pin/unpin, archive/unarchive, collapsible
+  Archived section and confirmation dialog for delete; header/sidebar title sync; search includes archived
+  state; menu positioning clamped to viewport.
+- **Files:** `src/components/Sidebar.tsx`, `src/App.tsx`, `src/lib/chat/useChatController.ts`,
+  `src/lib/format.ts`, `src/styles/global.css`, related tests.
+- **Coverage:** Sidebar component tests and controller tests added; hosted CI green before Round 3.
+- **Unverified:** interactive right-click/focus UX not exercised on a physical desktop.
+
+### Round 3 — Session regression coverage and Rust fmt/clippy fixes (`4594f23`, `ffca68c`)
+
+- **Implemented:** added regression tests covering session rename/pin/archive/delete lifecycle, sidebar
+  keyboard and focus behavior, title sync and active-run guard; fixed rustfmt and Clippy findings in the
+  session store changes.
+- **Files:** Rust tests, `src/components/Sidebar.test.tsx`, `src/lib/chat/useChatController.test.ts`,
+  `src/lib/chat/hostService.test.ts`, `src-tauri/src/store.rs`, `src-tauri/src/chat_ipc.rs`.
+- **Coverage:** hosted CI Rust fmt/Clippy/tests and frontend lint/typecheck/tests green.
+- **Unverified:** manual deletion against a large production session store not tested.
+
+### Round 4 — Chat scroll anchoring and compact-message layout (`b7a34f6`)
+
+- **Implemented:** replaced forced `scrollTop = scrollHeight` effects with a layout-effect anchor that sets
+  `scrollTop = max(0, scrollHeight - clientHeight)`; removed `.message--compact` negative top margin and set
+  `overflow-anchor: none` on the message list, eliminating the initial assistant-message upward jump while
+  keeping entry animation.
+- **Files:** `src/components/ChatView.tsx`, `src/styles/global.css`, chat scroll tests.
+- **Coverage:** frontend tests added for scroll anchoring/rendering; hosted CI green.
+- **Unverified:** long streaming transcripts with real provider latency remain manual/performance acceptance.
+
+### Round 5 — Per-conversation composer drafts, serialized attachments, stable textarea (`cdcfb7b`)
+
+- **Implemented:** drafts and attachments keyed by `draftKey` (`selectedConversationId ?? "new"`) with a
+  ref-backed store; serialized `processFiles` so concurrent picker/drop/paste batches cannot clobber earlier
+  chips; layout-effect textarea auto-resize clamped to 52–168 px plus window resize listener.
+- **Files:** `src/components/Composer.tsx`, `src/components/ChatView.tsx`, `src/styles/global.css`,
+  `src/components/Composer.test.tsx`.
+- **Coverage:** composer and chat tests added; hosted CI green.
+- **Unverified:** real WebView2 clipboard image paste/drag-drop from Explorer is manual acceptance.
+
+### Round 6 — Message state hierarchy and streaming/stopped indicators (`1338d89`)
+
+- **Implemented:** streaming message uses `typing-dots` instead of a nested Dash; stopped chip has a
+  `StopIcon` and `role="status"`; ChatView no longer groups streaming/stopped/error assistant rows; composer
+  gained busy hints and button titles (without duplicate `role="status"`); removed obsolete
+  `.message__streaming-dash`; copy failure and retry detection polished.
+- **Files:** `src/components/MessageItem.tsx`, `src/components/ChatView.tsx`, `src/components/Composer.tsx`,
+  `src/styles/global.css`, related tests.
+- **Coverage:** unit tests for streaming/stopped/error and copy/retry paths; hosted CI green.
+- **Unverified:** visual polish of animated message transitions not inspected in a running GUI.
+
+### Round 7 — Hosted CI stabilization and dependency-audit speedup (`6e2e464`)
+
+- **Implemented:** `security` job downloads checksum-verified prebuilt `cargo-audit` 0.23.0 and `cargo-deny`
+  0.21.0 instead of compiling them; workflow concurrency cancels superseded PR/non-main runs.
+- **Files:** `.github/workflows/ci.yml`.
+- **Coverage:** all hosted CI jobs re-ran green with the new setup; later Rust fixes no longer wait on slow
+  audit tool builds.
+- **Unverified:** none beyond hosted CI behavior; local workflows intentionally untouched.
+
+### Round 8 — Dash Android feel/state parity (`35c0809`)
+
+- **Implemented:** extended `rig.ts` to all 26 Android `Feel`s with `feelByName`/`feelForChatState`/
+  `feelForAgentState` mapping; added listening `pulse`, typing `caret` scan, asleep breath frequency 0.16,
+  `beat()`, resting check via `!shows.pulse`; excluded `asleep` from rig poke; error avatar uses `"confused"`.
+- **Files:** `src/lib/dash/rig.ts`, `src/components/Dash.tsx`, `src/components/MessageItem.tsx`,
+  `src/components/ChatView.tsx`, dash tests.
+- **Coverage:** rig/state-mapping tests added; hosted CI green.
+- **Unverified:** pixel-level animation parity against Android `Dash.kt` remains manual visual acceptance.
+
+### Round 9 — Brand assets generated literally from Android vector XML (`54bcc32`)
+
+- **Implemented:** vendored authoritative Android vector XMLs under `brand/android/`; rewrote
+  `scripts/generate-brand-icons.py` to parse literal pathData, gradients and alphas (with `--check` mode that
+  needs no Pillow); generated `public/droid-icon.svg` and `public/droid-logo.svg` from the XML with verbatim
+  path data and matching viewBoxes (`0 0 108 108`, `0 0 24 24`).
+- **Files:** `brand/android/`, `scripts/generate-brand-icons.py`, `public/droid-icon.svg`,
+  `public/droid-logo.svg`, icon config/tests.
+- **Coverage:** brand generator check and asset tests run in hosted CI; green.
+- **Unverified:** installed icon/shortcut appearance at every Windows shell scale is manual visual acceptance.
+
+### Round 10 — Persistent Rust-owned CUA MCP driver session (`0627b42`)
+
+- **Implemented:** `CuaSession` keeps one `cua-driver mcp --legacy-mcp` child per task inside a Job Object;
+  handshake once (20 s init, 90 s call); transport failure closes the session and marks it fatal so the next
+  call restarts cleanly; driver-level JSON-RPC/isError stays non-fatal; `close()` terminates the tree, drops
+  stdin, kills/waits the child, joins reader threads; `CuaController` Drop shuts down; status reports
+  `sessionActive`, `sessionsStarted`, `restarts`, `calls`.
+- **Files:** `src-tauri/src/cua.rs`, `src/lib/settings.ts`, tests.
+- **Coverage:** Rust session lifecycle/crash-recovery tests; hosted CI green.
+- **Unverified:** real agent cursor overlay visibility remains blocked on interactive session evidence.
+
+### Round 11 — Task-scoped exclusive lease and whole-task control state (`c370736`)
+
+- **Implemented:** `ControlLeaseInfo`/`LeaseOutcome` enforce one owner per run+conversation; same-task
+  reacquire is idempotent, other tasks receive a structured busy error, empty ids are rejected;
+  `release_task_lease`/`take_control` shut down the driver session and advance a monotonic `control_seq`;
+  broker acquires the lease before dispatch and emits `control-state` active:true once per task with
+  `runId`/`conversationId`/action/seq; run end and shutdown release and emit active:false; frontend reducer
+  filters stale seq, foreign-run false events and events while suspended.
+- **Files:** `src-tauri/src/cua.rs`, `src-tauri/src/broker.rs`, `src-tauri/src/pi_runtime.rs`,
+  `src-tauri/src/chat_ipc.rs`, `src/App.tsx`, `src/lib/controlState.ts`, types/tests.
+- **Coverage:** Rust lease/policy/sequence tests and frontend reducer tests; hosted CI green.
+- **Unverified:** live glow sequence during a physical multi-step desktop task remains manual.
+
+### Round 12 — Take Control cancels active run and blocks sends (`63a633a`, `b6f03a0`)
+
+- **Implemented:** `ApprovalManager::deny_all`; `cua_take_control` revokes the lease, denies pending
+  approvals, cancels the active Pi run and waits up to 5 s for confirmation (force-kills tree otherwise),
+  emits suspended control-state with seq; send_message rejects while suspended; topbar shows
+  "You have control" + Return control; starter cards and composer disabled with explicit hints; CSS for chip
+  and disabled cards; rustfmt fix.
+- **Files:** `src-tauri/src/broker.rs`, `src-tauri/src/pi_runtime.rs`, `src-tauri/src/chat_ipc.rs`,
+  `src-tauri/src/cua.rs`, `src/App.tsx`, `src/components/ChatView.tsx`, `src/components/Composer.tsx`,
+  `src/styles/global.css`, tests.
+- **Coverage:** Rust take-control cancel/deny/block test and frontend Composer/ChatView tests; hosted CI green.
+- **Unverified:** live cancellation and Take Control visuals with a real running desktop task are manual.
+
+### Round 13 — Structured CUA errors, timeout budgets and diagnostics (`cd2c2d9`, `fed0e8a`)
+
+- **Implemented:** typed `CuaCallError` with stage/code/message/fatal and rendered text
+  `CUA error [{code}] during {stage} (action={action}): {message}`; classified handshake/dispatch/timeout/
+  write/disconnected/rejected/session-closed/driver-error/unsupported-action/suspended failures; redacted
+  error text through `logging::redact`; added `timeouts`, `lastCall` and `lastError` status; guard restarts
+  dead sessions; `WaitFailure`; rustfmt fix.
+- **Files:** `src-tauri/src/cua.rs`, `src-tauri/src/broker.rs`, `src/lib/settings.ts`, tests.
+- **Coverage:** Rust failure-stage/timeout/recovery tests and settings status tests; hosted CI green.
+- **Unverified:** exact real driver timeout behavior beyond hosted unit doubles remains manual.
+
+### Round 14 — Accessibility, responsive and reduced-motion hardening (`9527e9f`)
+
+- **Implemented:** `ApprovalModal` traps Tab/focus while busy, ignores Escape while busy, uses
+  `tabIndex={-1}`, `aria-describedby`, marks sibling regions `inert` while open and restores previous focus;
+  interactive `Dash` canvas is `tabIndex=0` with Enter/Space activation and focus-visible styling; compact
+  topbar hides subtitle/control-chip under 560 px; global reduced-motion override.
+- **Files:** `src/components/ApprovalModal.tsx`, `src/components/Dash.tsx`, `src/styles/global.css`,
+  tests.
+- **Coverage:** ApprovalModal/Dash/global CSS tests added; hosted CI green.
+- **Unverified:** keyboard/screen-reader usability in installed WebView2 is manual acceptance.
+
+### Round 15 — CUA status and App control-state regression consolidation (`54a938d`)
+
+- **Implemented:** added `settings.test.ts` coverage for full CUA diagnostics payload and control seq values;
+  new `App.control.test.tsx` covers control-state events, foreign-run stop filtering, Take Control
+  suspension, stale seq filtering and Return control through mocked Tauri listen/invoke.
+- **Files:** `src/lib/settings.test.ts`, `src/App.control.test.tsx`.
+- **Coverage:** frontend unit tests; hosted CI on successor commit.
+- **Unverified:** mocked Tauri bridge only; real IPC validated through Rust tests/installed smoke, not UI e2e.
+
+### Round 16 — Desktop-control failure surfacing and diagnostics UX (`403f180`)
+
+- **Implemented:** topbar Take Control / Return control IPC failures now show a `role="alert"`
+  `.control-error` with explicit prefix without faking suspension; Desktop control settings clear stale
+  notices on action, show `lastError.message` as an error alert, and render session/actions/timeouts/restarts/
+  lease/last-call diagnostics; Runtime diagnostics warns when `logWritable` is false; CSS and tests for all
+  new states, including App-level failed Take Control.
+- **Files:** `src/App.tsx`, `src/App.control.test.tsx`, `src/components/SettingsModal.tsx`,
+  `src/components/SettingsModal.test.tsx`, `src/styles/global.css`.
+- **Coverage:** Vitest coverage added in the same commit; validated by the successor hosted CI run after
+  push (see Round 17).
+- **Unverified:** live visual appearance of alerts/diagnostics at all zoom/responsive widths is manual.
