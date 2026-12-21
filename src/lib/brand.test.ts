@@ -1,7 +1,11 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const read = (path: string) => readFileSync(path, "utf8");
+const readBytes = (path: string) => readFileSync(path);
+
+const ANDROID_DRAWABLE = "src/assets/mascot/android/app/src/main/res/drawable";
 
 function attrValues(source: string, attribute: string): string[] {
   const pattern = new RegExp(`${attribute}="([^"]+)"`, "g");
@@ -9,9 +13,25 @@ function attrValues(source: string, attribute: string): string[] {
 }
 
 describe("brand assets match the authoritative Android vector XMLs", () => {
-  const backgroundXml = read("brand/android/ic_launcher_background.xml");
-  const foregroundXml = read("brand/android/ic_launcher_foreground.xml");
-  const logoXml = read("brand/android/ic_logo.xml");
+  const backgroundXml = read(`${ANDROID_DRAWABLE}/ic_launcher_background.xml`);
+  const foregroundXml = read(`${ANDROID_DRAWABLE}/ic_launcher_foreground.xml`);
+  const logoXml = read(`${ANDROID_DRAWABLE}/ic_logo.xml`);
+
+  it("keeps the verbatim Android originals from the pinned commit with matching hashes", () => {
+    const sums = read("src/assets/mascot/SHA256SUMS.txt")
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/));
+    expect(sums.length).toBeGreaterThanOrEqual(9);
+    expect(sums.some(([, path]) => path === "app/src/main/java/com/adetkov/droid/Dash.kt")).toBe(true);
+    for (const [hash, relative] of sums) {
+      const bytes = readBytes(`src/assets/mascot/android/${relative}`);
+      expect(createHash("sha256").update(bytes).digest("hex")).toBe(hash);
+    }
+    expect(read("src/assets/mascot/SOURCE.md")).toContain(
+      "345d42c63c0235076f3a9ce1a7a80200e0c750f2",
+    );
+  });
 
   it("keeps every launcher pathData literal in public/droid-icon.svg", () => {
     const svg = read("public/droid-icon.svg");
@@ -56,5 +76,37 @@ describe("brand assets match the authoritative Android vector XMLs", () => {
     }
     expect(component).toContain('viewBox="0 0 24 24"');
     expect(component).toContain("fillRule=\"evenodd\"");
+  });
+
+  it("uses the launcher PNG and ICO generated from the Android icon everywhere", () => {
+    const master = readBytes("src-tauri/icons/droid-mascot-source.png");
+    expect(master.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    // PNG IHDR: 1024x1024, 8-bit RGBA.
+    expect(master.readUInt32BE(16)).toBe(1024);
+    expect(master.readUInt32BE(20)).toBe(1024);
+    expect(master[24]).toBe(8);
+    expect(master[25]).toBe(6);
+    expect(readBytes("public/droid-icon.png").equals(master)).toBe(true);
+    expect(readBytes("src-tauri/icons/icon.png").equals(master)).toBe(true);
+
+    const ico = readBytes("src-tauri/icons/icon.ico");
+    expect(ico.subarray(0, 4)).toEqual(Buffer.from([0, 0, 1, 0]));
+    const count = ico.readUInt16LE(4);
+    const sizes: number[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const offset = 6 + index * 16;
+      const width = ico[offset] || 256;
+      const height = ico[offset + 1] || 256;
+      expect(width).toBe(height);
+      expect(ico.readUInt16LE(offset + 6)).toBe(32);
+      sizes.push(width);
+    }
+    expect(sizes.sort((a, b) => a - b)).toEqual([16, 24, 32, 48, 64, 256]);
+
+    const tauri = read("src-tauri/tauri.conf.json");
+    expect(tauri).toContain("icons/32x32.png");
+    expect(tauri).toContain("icons/128x128.png");
+    expect(tauri).toContain("icons/128x128@2x.png");
+    expect(tauri).toContain("icons/icon.ico");
   });
 });

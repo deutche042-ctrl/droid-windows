@@ -143,11 +143,35 @@ describe("DashRig", () => {
     expect(rig.isResting()).toBe(true);
   });
 
-  it("does not enter motion-only feelings while calm", () => {
+  it("rests calm needs_you with static call rings like Android while listening stays awake", () => {
     const rig = new DashRig(FEELS.needs_you, true);
     expect(rig.feel.name).toBe("NEEDS_YOU");
-    expect(rig.isResting()).toBe(false);
+    expect(rig.isResting()).toBe(true);
     expect(() => rig.step(1 / 60)).not.toThrow();
+  });
+
+  it("enters HAPPY from IDLE with a hop gesture, matching the Home greeting", () => {
+    const rig = new DashRig(FEELS.idle, false);
+    rig.setFeelByName("happy");
+    expect(rig.feel.name).toBe("HAPPY");
+    expect(rig.isQuick()).toBe(true);
+    // `step` clamps each frame to 0.05 s; advance several frames so the hop
+    // gesture passes its crouch phase and lifts him off the ground.
+    for (let i = 0; i < 10; i += 1) {
+      rig.step(0.05);
+    }
+    expect(rig.hop.x).toBeGreaterThan(0);
+    expect(rig.smile.x).toBeGreaterThan(0);
+  });
+
+  it("settles the reduced-motion greeting statically without entrance motion", () => {
+    const rig = new DashRig(FEELS.idle, true);
+    rig.setFeelByName("happy");
+    rig.settle();
+    expect(rig.feel.name).toBe("HAPPY");
+    expect(rig.hop.x).toBe(0);
+    expect(rig.smile.x).toBeCloseTo(FEELS.happy.smile, 5);
+    expect(rig.isResting()).toBe(true);
   });
 
   it("animates on normal motion and recovers after a poke", () => {

@@ -492,17 +492,25 @@ export class Spring {
   private readonly w: number;
   private readonly z: number;
   private readonly calm: boolean;
+  private readonly stir?: () => void;
 
-  constructor(value: number, stiffness: number, damping: number, calm: boolean) {
+  constructor(value: number, stiffness: number, damping: number, calm: boolean, stir?: () => void) {
     this.x = value;
     this.target = value;
     this.w = Math.sqrt(stiffness);
     this.z = calm ? Math.max(damping, 1) : damping;
     this.calm = calm;
+    this.stir = stir;
   }
 
+  /** Android `t` setter: a new target wakes a calm rig that rests. */
   set(value: number): void {
-    this.target = value;
+    if (value !== this.target) {
+      this.target = value;
+      if (this.calm) {
+        this.stir?.();
+      }
+    }
   }
 
   step(dt: number): void {
@@ -566,6 +574,24 @@ interface Move {
   amp: number;
 }
 
+/** Android `Tap`: a ripple where Droid tapped its screen. */
+export interface DashTap {
+  fx: number;
+  fy: number;
+  quiet: boolean;
+  age: number;
+}
+
+export interface DashPoint {
+  x: number;
+  y: number;
+}
+
+export interface DashDoing {
+  said?: boolean;
+  work?: DashWork | null;
+}
+
 const TAU = Math.PI * 2;
 const bump = (p: number): number =>
   p <= 0 || p >= 1 ? 0 : Math.sin(Math.PI * p) ** 2;
@@ -574,109 +600,167 @@ const smooth = (a: number, b: number, x: number): number => {
   return t * t * (3 - 2 * t);
 };
 const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
+const clamp = (value: number, lo: number, hi: number): number =>
+  Math.min(hi, Math.max(lo, value));
 
+const TAP_SPOTS: ReadonlyArray<readonly [number, number]> = [
+  [0.78, 0.16],
+  [0.3, 0.42],
+  [0.5, 0.6],
+  [0.7, 0.86],
+  [0.25, 0.24],
+  [0.62, 0.36],
+];
+
+/**
+ * TypeScript port of Android `DashRig` (Dash.kt at the pinned commit in
+ * `src/assets/mascot/android`). Every spring, gesture, target and life-layer
+ * rule matches the Kotlin source one-for-one; `step()` is driven by the
+ * component's frame loop.
+ */
 export class DashRig {
   readonly calm: boolean;
-  private feelState: Feel;
-  private shows: Feel;
-  private feelFor = 0;
-  time = 0;
-  private poked = 0;
-  private beatFeel: Feel = FEELS.idle;
-  private beatFor = 0;
-  private sayFor = 0;
-  private level: () => number = () => 0;
-  private moves: Move[] = [];
-  private nextBlink = 1.2 + Math.random() * 2.4;
-  private blinkT = -1;
-  blink = 0;
-  private breath = Math.random() * TAU;
-  private glance = 1 + Math.random() * 2;
-  private gx = 0;
-  private gy = 0;
-  private callT = 1;
-  private callHops = 0;
-  gSq = 0;
-  gLn = 0;
-  gSt = 0;
-  gWave = 0;
-  callE = 0;
-  hop = 0;
 
+  // body
+  readonly frame: Spring;
+  readonly present: Spring;
+  readonly squash: Spring;
+  readonly tilt: Spring;
+  readonly lean: Spring;
+  readonly stretch: Spring;
+  readonly depth: Spring;
+  // eyes
+  readonly lookX: Spring;
+  readonly lookY: Spring;
   readonly open: Spring;
   readonly smile: Spring;
   readonly eyes: Spring;
   readonly eyeL: Spring;
   readonly eyeR: Spring;
-  readonly lookX: Spring;
-  readonly lookY: Spring;
-  readonly tilt: Spring;
-  readonly lean: Spring;
-  readonly stretch: Spring;
-  readonly squash: Spring;
-  readonly depth: Spring;
+  readonly blush: Spring;
+  // antenna
   readonly antenna: Spring;
   readonly curl: Spring;
   readonly length: Spring;
   readonly glow: Spring;
-  readonly blush: Spring;
-  readonly call: Spring;
+  // looks
   readonly pale: Spring;
-  private all: Spring[];
+  readonly lit: Spring;
+  readonly drain: Spring;
+  readonly call: Spring;
+  private readonly all: Spring[];
+  /** His height above the ground from gestures; read it, don't set it. */
+  readonly hop: Spring;
+
+  // what his gestures add this frame
+  gSq = 0;
+  gLn = 0;
+  gSt = 0;
+  gWave = 0;
+  /** How far into a call (your turn) he is, 0..1..0: brighter rings, a flare of his tip. */
+  callE = 0;
+  private moves: Move[] = [];
+
+  private feelState: Feel;
+  private feelFor = 0;
+  private poked = 0;
+  private beatFeel: Feel = FEELS.idle;
+  private beatFor = 0;
+  private sayFor = 0;
+  private levelFn: () => number = () => 0;
+  private lookAtState: DashPoint | null = null;
+
+  // life layer
+  time = 0;
+  blink = 0;
+  private blinkT = -1;
+  private nextBlink = 1.2 + Math.random() * 2.4;
+  breath = Math.random() * TAU;
+  private glance = 1 + Math.random() * 2;
+  private gx = 0;
+  private gy = 0;
+  private callT = 1;
+  private callHops = 0;
+  private tapClock = 1;
+  readonly taps: DashTap[] = [];
+  /** While true and he is a frame, he taps around his screen by himself. */
+  selfTaps = false;
+  private shows: Feel;
+  /** Bumped by `wake()`: lets a calm frame loop know something changed him. */
+  stirred = 0;
 
   constructor(feel: Feel = FEELS.idle, calm = false) {
     this.calm = calm;
     this.feelState = feel;
     this.shows = feel;
     const s = (value: number, k: number, z: number): Spring =>
-      new Spring(value, k, z, calm);
+      new Spring(value, k, z, calm, () => this.wake());
+    // body
+    this.frame = s(0, 80, 0.95);
+    this.present = s(1, 90, 1);
+    this.squash = s(0, 260, 0.45);
+    this.tilt = s(0, 70, 0.9);
+    this.lean = s(0, 70, 0.9);
+    this.stretch = s(1, 90, 0.8);
+    this.depth = s(1, 30, 1);
+    // eyes
+    this.lookX = s(0, 520, 1);
+    this.lookY = s(0, 520, 1);
     this.open = s(1, 260, 1);
     this.smile = s(0, 160, 1);
     this.eyes = s(1, 200, 0.8);
     this.eyeL = s(1, 200, 0.9);
     this.eyeR = s(1, 200, 0.9);
-    this.lookX = s(0, 520, 1);
-    this.lookY = s(0, 520, 1);
-    this.tilt = s(0, 70, 0.9);
-    this.lean = s(0, 70, 0.9);
-    this.stretch = s(1, 90, 0.8);
-    this.squash = s(0, 260, 0.45);
-    this.depth = s(1, 30, 1);
+    this.blush = s(0, 30, 1);
+    // antenna
     this.antenna = s(0.15, 55, 0.5);
     this.curl = s(0.5, 55, 0.55);
     this.length = s(1, 120, 0.75);
     this.glow = s(0, 60, 1);
-    this.blush = s(0, 30, 1);
-    this.call = s(feel.call ? 1 : 0, 40, 1);
+    // looks
     this.pale = s(0, 70, 1);
+    this.lit = s(0, 50, 1);
+    this.drain = s(0, 40, 1);
+    this.call = s(0, 40, 1);
     this.all = [
+      this.frame,
+      this.present,
+      this.squash,
+      this.tilt,
+      this.lean,
+      this.stretch,
+      this.depth,
+      this.lookX,
+      this.lookY,
       this.open,
       this.smile,
       this.eyes,
       this.eyeL,
       this.eyeR,
-      this.lookX,
-      this.lookY,
-      this.tilt,
-      this.lean,
-      this.stretch,
-      this.squash,
-      this.depth,
+      this.blush,
       this.antenna,
       this.curl,
       this.length,
       this.glow,
-      this.blush,
-      this.call,
       this.pale,
+      this.lit,
+      this.drain,
+      this.call,
     ];
+    this.hop = new Spring(0, 1, 1, true);
+    // Android `init { if (feel != Feel.IDLE) settle() }`: made in a feeling,
+    // he is in it already, not on his way from idle.
     if (feel !== FEELS.idle) {
-      this.snapToTargets(this.effectiveFeel());
+      this.settle();
     }
   }
 
+  private wake(): void {
+    this.stirred += 1;
+  }
+
   setLevel(provider: () => number): void {
-    this.level = provider;
+    this.levelFn = provider;
   }
 
   get feel(): Feel {
@@ -685,6 +769,25 @@ export class DashRig {
 
   get visibleFeel(): Feel {
     return this.effectiveFeel();
+  }
+
+  /** Where he should look, in -1..1 of his own space, instead of glancing. */
+  get lookAt(): DashPoint | null {
+    return this.lookAtState;
+  }
+
+  set lookAt(value: DashPoint | null) {
+    const current = this.lookAtState;
+    const same =
+      current === value ||
+      (current !== null &&
+        value !== null &&
+        current.x === value.x &&
+        current.y === value.y);
+    if (!same) {
+      this.lookAtState = value;
+      this.wake();
+    }
   }
 
   private effectiveFeel(): Feel {
@@ -703,6 +806,7 @@ export class DashRig {
     }
     this.feelState = feel;
     this.feelFor = 0;
+    this.wake();
     this.enter(feel);
     if (feel.call) {
       this.callT = 0.35 + Math.random() * 0.4;
@@ -743,6 +847,7 @@ export class DashRig {
     this.moves.push({ kind, t: -delay, amp });
   }
 
+  /** A poke: a squish, a little hop and a moment of happy. */
   poke(): void {
     if (this.calm) {
       this.squash.v += 1.2;
@@ -757,6 +862,19 @@ export class DashRig {
     ) {
       this.poked = 0.9;
     }
+    this.wake();
+  }
+
+  /** A step done: a small nod. */
+  nod(): void {
+    this.move("nod");
+  }
+
+  /** He says something: a look up at you, his tip brightening, a little rise. */
+  say(): void {
+    this.move("peek");
+    this.sayFor = 1.3;
+    this.wake();
   }
 
   /** Android `beat`: show a feel for a short time, then return to the current one. */
@@ -764,24 +882,97 @@ export class DashRig {
     this.beatFeel = feel;
     this.beatFor = secs;
     this.enter(feel);
+    this.wake();
   }
 
-  nod(): void {
-    this.move("nod");
-  }
-
-  say(): void {
-    this.move("peek");
-    this.sayFor = 1.3;
-  }
-
-  private snapToTargets(f: Feel): void {
-    this.targets(f, 0);
-    for (const spring of this.all) {
-      spring.snap(spring.target);
+  /** What a working agent just did: look up for speech, start for an app opening, else a nod. */
+  react(doing: DashDoing): void {
+    if (doing.said) {
+      this.say();
+    } else if (doing.work === "open") {
+      this.beat(FEELS.surprised, 0.55);
+    } else {
+      this.nod();
     }
   }
 
+  /** Droid tapped its screen at `fx`, `fy` (0..1 of the screen): a ripple there, and his eyes go to it. */
+  tap(fx: number, fy: number): void {
+    this.taps.push({ fx, fy, quiet: false, age: 0 });
+    this.glow.v += 3;
+    this.wake();
+  }
+
+  /** Jumps to where he'd be by now (no gestures): for a rig that wasn't stepped while it couldn't be seen. */
+  settle(): void {
+    this.beatFor = 0;
+    this.sayFor = 0;
+    this.moves = [];
+    this.gSq = 0;
+    this.gLn = 0;
+    this.gSt = 0;
+    this.gWave = 0;
+    this.callE = 0;
+    this.hop.x = 0;
+    this.targets(this.poked > 0 ? FEELS.happy : this.feelState, 0);
+    for (const spring of this.all) {
+      spring.snap(spring.target);
+    }
+    this.wake();
+  }
+
+  /**
+   * Takes up exactly where `other` is, so a hand-over can't be seen.
+   * `feelToo`: its feeling and targets as well; without, only where he is and
+   * how he's moving, then his own targets take him on.
+   */
+  follow(other: DashRig, feelToo: boolean): void {
+    for (let i = 0; i < this.all.length; i += 1) {
+      const a = this.all[i];
+      const b = other.all[i];
+      if (a === undefined || b === undefined) {
+        continue;
+      }
+      a.x = b.x;
+      a.v = b.v;
+      if (feelToo) {
+        a.target = b.target;
+      }
+    }
+    this.hop.x = other.hop.x;
+    this.hop.v = other.hop.v;
+    this.time = other.time;
+    this.blink = other.blink;
+    this.blinkT = other.blinkT;
+    this.nextBlink = other.nextBlink;
+    this.breath = other.breath;
+    this.glance = other.glance;
+    this.gx = other.gx;
+    this.gy = other.gy;
+    this.callE = other.callE;
+    this.gSq = other.gSq;
+    this.gLn = other.gLn;
+    this.gSt = other.gSt;
+    this.gWave = other.gWave;
+    this.moves = other.moves.map((move) => ({ ...move }));
+    this.taps.length = 0;
+    for (const tap of other.taps) {
+      this.taps.push({ ...tap });
+    }
+    if (feelToo) {
+      this.feelState = other.feelState;
+      this.feelFor = other.feelFor;
+      this.poked = other.poked;
+      this.beatFeel = other.beatFeel;
+      this.beatFor = other.beatFor;
+      this.sayFor = other.sayFor;
+      this.callT = other.callT;
+      this.callHops = other.callHops;
+    }
+    this.wake();
+  }
+
+  /** Nothing about him will move until something changes him (calm at rest). */
   isResting(): boolean {
     return (
       this.calm &&
@@ -789,24 +980,30 @@ export class DashRig {
       this.beatFor <= 0 &&
       this.sayFor <= 0 &&
       !this.shows.pulse &&
-      !this.shows.call
+      !this.selfTaps
     );
   }
 
+  /** Moving fast (gesture, tap, blink, quick turn): drawn every frame. Slower life at 30 fps. */
   isQuick(): boolean {
-    if (this.moves.length > 0 || this.blinkT >= 0 || this.poked > 0) {
+    if (
+      this.moves.length > 0 ||
+      this.taps.length > 0 ||
+      this.blinkT >= 0 ||
+      this.poked > 0
+    ) {
       return true;
     }
     return this.all.some((spring) => Math.abs(spring.v) > 2);
   }
 
-  /** Advance by dt seconds. Returns whether a redraw is needed. */
+  /** Advance by `rawDt` seconds. Returns whether a redraw is needed. */
   step(rawDt: number): boolean {
-    const dt = Math.max(0, Math.min(0.05, rawDt));
-    if (dt === 0) {
+    if (!(rawDt > 0)) {
       return false;
     }
-    const before = this.all.map((spring) => spring.x);
+    const dt = Math.min(0.05, rawDt);
+    const before = this.calm ? this.all.map((spring) => spring.x) : null;
     this.time += dt;
     this.feelFor += dt;
     if (this.poked > 0) {
@@ -827,24 +1024,46 @@ export class DashRig {
     this.moves = this.moves.filter(
       (move) => move.t < MOVE_DURATION[move.kind],
     );
-    const lift0 = this.hop;
+    const lift0 = this.hop.x;
     const lift = this.gestures();
     this.targets(f, dt);
     if (!this.calm) {
+      // follow-through: his antenna lags behind his body, and dips as he rises
       this.antenna.v -= (this.tilt.v * 1.4 + this.lean.v * 2.2) * dt * 6;
       this.curl.v += (lift - lift0) * 0.05;
     }
     for (const spring of this.all) {
       spring.step(dt);
     }
-    this.hop = lift;
+    this.hop.v = dt > 0 ? (lift - lift0) / dt : 0;
+    this.hop.x = lift;
+    for (const tap of this.taps) {
+      tap.age += dt;
+    }
+    for (let i = this.taps.length - 1; i >= 0; i -= 1) {
+      const tap = this.taps[i];
+      if (tap !== undefined && tap.age > 3) {
+        this.taps.splice(i, 1);
+      }
+    }
     if (!this.calm) {
       return true;
     }
-    return this.all.some((spring, index) => spring.x !== before[index]);
+    if (this.taps.length > 0) {
+      return true;
+    }
+    if (before !== null) {
+      for (let i = 0; i < this.all.length; i += 1) {
+        if (this.all[i]?.x !== before[i]) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private life(dt: number): void {
+    // blinks: quick to close, a little slower to open; now and then two
     if (this.blinkT >= 0) {
       this.blinkT += dt;
       const p = this.blinkT / 0.2;
@@ -857,13 +1076,17 @@ export class DashRig {
       this.nextBlink -= dt;
       if (this.nextBlink <= 0) {
         this.blinkT = 0;
-        this.nextBlink = Math.random() < 0.18 ? 0.34 : 2.4 + Math.random() * 3.6;
+        this.nextBlink =
+          Math.random() < 0.18 ? 0.34 : 2.4 + Math.random() * 3.6;
       }
     }
-    this.breath +=
-      dt *
-      TAU *
-      (this.feelState.name === "ASLEEP" ? 0.16 : this.feelState.name === "EXCITED" ? 0.38 : 0.24);
+    const sleepRate =
+      this.feelState === FEELS.asleep
+        ? 0.16
+        : this.feelState === FEELS.excited
+          ? 0.38
+          : 0.24;
+    this.breath += dt * TAU * sleepRate;
     this.glance -= dt;
     if (this.glance <= 0) {
       this.glance = 1.6 + Math.random() * 3;
@@ -891,7 +1114,8 @@ export class DashRig {
         continue;
       }
       if (g.kind === "hop") {
-        const q = Math.min(1, Math.max(0, (p - 0.2) / 0.62));
+        // a crouch, up and over, a soft landing
+        const q = clamp((p - 0.2) / 0.62, 0, 1);
         lift += g.amp * bump(q);
         sq +=
           0.07 * bump(p / 0.3) -
@@ -928,7 +1152,6 @@ export class DashRig {
   private targets(f: Feel, dt: number): void {
     const t = this.feelFor;
     const T = this.time;
-    const energy = this.calm ? 0 : Math.max(0, Math.min(1, this.level()));
     this.open.set(f.open);
     this.smile.set(f.smile);
     this.eyes.set(f.size + 0.05 * this.callE);
@@ -937,6 +1160,7 @@ export class DashRig {
     this.blush.set(f.blush);
     this.depth.set(f.depth);
 
+    // where he looks
     let lx = f.lookX;
     let ly = f.lookY;
     if (f.glances && !this.calm) {
@@ -981,9 +1205,23 @@ export class DashRig {
       lx = 0;
       ly = -0.4;
     }
+    const lastTap = this.taps[this.taps.length - 1];
+    const tap = lastTap !== undefined && lastTap.age < 1.6 ? lastTap : null;
+    if (tap !== null) {
+      lx = (tap.fx - 0.5) * 1.6;
+      ly = (tap.fy - 0.35) * 1.2;
+    }
+    if (
+      this.lookAtState !== null &&
+      (f.glances || f === FEELS.idle || f === FEELS.curious)
+    ) {
+      lx = this.lookAtState.x;
+      ly = this.lookAtState.y;
+    }
     this.lookX.set(lx);
     this.lookY.set(ly);
 
+    // his body: the pose, a little of his look, a slow rock
     let ln = f.lean;
     let tl = f.tilt;
     let st = f.stretch;
@@ -1001,7 +1239,10 @@ export class DashRig {
       }
     }
     if (f.pulse) {
-      st += 0.05 * energy;
+      st += 0.05 * clamp(this.levelFn(), 0, 1);
+    }
+    if (tap !== null && !tap.quiet) {
+      ln = (tap.fx - 0.5) * 0.3; // his head goes to where he taps
     }
     if (this.sayFor > 0) {
       ln *= 0.3;
@@ -1011,6 +1252,7 @@ export class DashRig {
     this.tilt.set(tl);
     this.stretch.set(st);
 
+    // his antenna: a slow drift of its own, and a call's wave
     let an = f.antenna;
     let cu = f.curl;
     if (!this.calm) {
@@ -1024,17 +1266,18 @@ export class DashRig {
     this.curl.set(cu);
     this.length.set(f.length + 0.12 * this.callE);
 
+    // his tip's light
     let gl = f.glow;
     if (f.pulse) {
+      const lv = clamp(this.levelFn(), 0, 1);
       gl =
         0.3 +
         0.7 *
-          (this.calm ? energy : Math.max(energy, 0.18 + 0.12 * Math.sin(T * 2.4)));
+          (this.calm ? lv : Math.max(lv, 0.18 + 0.12 * Math.sin(T * 2.4)));
     } else if (f.tick > 0) {
       gl = this.calm
         ? 0.3
-        : 0.12 +
-          0.4 * (0.5 + 0.5 * Math.sin(TAU * f.tick * T)) ** 2;
+        : 0.12 + 0.4 * (0.5 + 0.5 * Math.sin(TAU * f.tick * T)) ** 2;
     } else if (f.call && !this.calm) {
       gl = f.glow * (0.85 + 0.15 * Math.sin(T * 2.2));
     }
@@ -1043,8 +1286,11 @@ export class DashRig {
       gl = Math.max(gl, 0.85 * smooth(0, 0.4, this.sayFor));
     }
     this.glow.set(gl);
+    this.lit.set(f.call ? 1 : 0);
     this.call.set(f.call ? 1 : 0);
 
+    // calling you: now and then a wave of his antenna (the first two with a
+    // little hop), less often after a while
     if (f.call && !this.calm) {
       this.callT -= dt;
       if (this.callT <= 0) {
@@ -1056,7 +1302,30 @@ export class DashRig {
         }
       }
     }
+    if (this.selfTaps && this.frame.x > 0.85 && this.feelState === FEELS.working) {
+      this.tapClock -= dt;
+      if (this.tapClock <= 0) {
+        const spot = TAP_SPOTS[Math.floor(Math.random() * TAP_SPOTS.length)];
+        if (spot !== undefined) {
+          this.tap(spot[0], spot[1]);
+        }
+        this.tapClock = 0.9 + Math.random() * 0.8;
+      }
+    }
   }
+}
+
+/** Where a point is, for `DashRig.lookAt`: target relative to from, normalised to -1..1 with reach. */
+export function lookToward(
+  from: DashPoint,
+  target: DashPoint,
+  reach: number,
+): DashPoint {
+  const dx = target.x - from.x;
+  const dy = target.y - from.y;
+  const d = Math.max(1, Math.hypot(dx, dy));
+  const k = Math.min(1, d / reach);
+  return { x: (dx / d) * k, y: (dy / d) * k * 0.8 };
 }
 
 export { smooth, mix, bump };

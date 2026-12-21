@@ -1,0 +1,9 @@
+9e6cc39c9c7a167ea18126a652a3485c617efd039898e5f2fdc666fece2ba17b  app/src/main/java/com/adetkov/droid/Dash.kt
+28e8cc0792147faac9266d3de83c5a7c1edc045362efcdd794cfb21cbb6bc6f7  app/src/main/java/com/adetkov/droid/Home.kt
+fd67e1fe40c1955668277677464fe29d4838aedbabda2b979a3aaec8da11dcff  app/src/main/res/drawable/ic_launcher_background.xml
+6f768be0dbd7ee019fcf551e39ff1d2e8d78d68a8d73c2150f4176529871e029  app/src/main/res/drawable/ic_launcher_foreground.xml
+c65472f128d6d06df0ab0adb648bec32851b899f55436615938e7eb229a1bd4b  app/src/main/res/drawable/ic_launcher_monochrome.xml
+a268f43bbba4f10fd69291bf53131782c4e9e3e2f8bf761f563f653c1dabadb3  app/src/main/res/drawable/ic_logo.xml
+37bfc0ced07c4de21078d4c7b582e8e259fbcc133377580292184e3a6b398ee4  app/src/main/res/drawable/ic_splash.xml
+ada31da9e23f4520f3753e71ca23799a107431473daa3774b6cecac26847260c  app/src/main/res/mipmap-anydpi/ic_launcher.xml
+15f100d6b0ea17aa3c4ad9cc4f8691fb5e0c44643a7935538f22519ee59cc013  tools/icons.py

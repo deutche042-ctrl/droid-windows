@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, ReactNode } from "react";
 import { Composer } from "./Composer";
 import { Dash } from "./Dash";
@@ -33,18 +33,42 @@ const STARTER_PROMPTS = [
   "Inspect this folder and summarize the files",
 ];
 
+/** Android `Home.kt`: he greets HAPPY for 1.4 s, then settles into IDLE. */
+const GREETING_MS = 1400;
+
 function Welcome({
   variant,
   runtimeKind,
   onSend,
   disabled,
+  greetingKey,
 }: {
   variant: "home" | "conversation";
   runtimeKind: ChatService["kind"];
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
   disabled: boolean;
+  greetingKey: string;
 }) {
   const home = variant === "home";
+  const [greeting, setGreeting] = useState({ key: greetingKey, on: true });
+  const greetingOn = greeting.key === greetingKey && greeting.on;
+  useEffect(() => {
+    if (greeting.key !== greetingKey) {
+      // A new tab/session restarts the greeting on the same mounted canvas:
+      // Dash sees `happy` again and replays the Android enter hop.
+      setGreeting({ key: greetingKey, on: true });
+      return undefined;
+    }
+    if (!greeting.on) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      setGreeting((current) =>
+        current.key === greetingKey ? { key: current.key, on: false } : current,
+      );
+    }, GREETING_MS);
+    return () => window.clearTimeout(timer);
+  }, [greeting.key, greeting.on, greetingKey]);
   const copy =
     runtimeKind === "unavailable"
       ? "Connect to the Droid host to start a conversation."
@@ -60,7 +84,7 @@ function Welcome({
       }
     >
       <div className="empty-chat__hero">
-        <Dash size={132} feel={home ? "happy" : "idle"} interactive label="Dash, the Droid mascot" />
+        <Dash size={132} feel={greetingOn ? "happy" : "idle"} interactive label="Dash, the Droid mascot" />
         <div className="speech-bubble">
           <h2 className="empty-chat__title">{home ? "Hi, I'm Droid." : "Start a conversation"}</h2>
         </div>
@@ -230,6 +254,7 @@ export function ChatView({
     }
   };
 
+  const greetingKey = selectedConversationId ?? "home";
   let content: ReactNode;
   if (selectedConversationId === null) {
     content = (
@@ -238,6 +263,7 @@ export function ChatView({
         runtimeKind={runtimeKind}
         onSend={onSend}
         disabled={controlSuspended}
+        greetingKey={greetingKey}
       />
     );
   } else if (conversationState === "loading") {
@@ -264,6 +290,7 @@ export function ChatView({
         runtimeKind={runtimeKind}
         onSend={onSend}
         disabled={controlSuspended}
+        greetingKey={greetingKey}
       />
     );
   } else if (conversation.messages.length === 0) {
@@ -273,6 +300,7 @@ export function ChatView({
         runtimeKind={runtimeKind}
         onSend={onSend}
         disabled={controlSuspended}
+        greetingKey={greetingKey}
       />
     );
   } else {

@@ -117,13 +117,24 @@ jobs:
           }
 
           $brandAssets = @(
-            'brand/android/ic_launcher_background.xml',
-            'brand/android/ic_launcher_foreground.xml',
-            'brand/android/ic_logo.xml',
+            'src/assets/mascot/README.md',
+            'src/assets/mascot/SOURCE.md',
+            'src/assets/mascot/SHA256SUMS.txt',
+            'src/assets/mascot/android/app/src/main/java/com/adetkov/droid/Dash.kt',
+            'src/assets/mascot/android/app/src/main/java/com/adetkov/droid/Home.kt',
+            'src/assets/mascot/android/app/src/main/res/drawable/ic_launcher_background.xml',
+            'src/assets/mascot/android/app/src/main/res/drawable/ic_launcher_foreground.xml',
+            'src/assets/mascot/android/app/src/main/res/drawable/ic_launcher_monochrome.xml',
+            'src/assets/mascot/android/app/src/main/res/drawable/ic_logo.xml',
+            'src/assets/mascot/android/app/src/main/res/drawable/ic_splash.xml',
+            'src/assets/mascot/android/app/src/main/res/mipmap-anydpi/ic_launcher.xml',
+            'src/assets/mascot/android/tools/icons.py',
             'public/droid-icon.svg',
             'public/droid-logo.svg',
+            'src-tauri/icons/droid-mascot-source.png',
             'src-tauri/icons/32x32.png',
             'src-tauri/icons/128x128.png',
+            'src-tauri/icons/128x128@2x.png',
             'src-tauri/icons/icon.png',
             'src-tauri/icons/icon.ico',
             'public/droid-icon.png'
@@ -682,6 +693,108 @@ jobs:
             throw "Installed runtime reported unexpected Pi version: $reportText"
           }
           Write-Host "Installed resource hierarchy and runtime readiness verified: $reportText"
+
+      - name: Verify Windows icon resources on installer, installed app, uninstaller and shortcuts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+          function Test-DroidIcon {
+            param([string]$Path, [string]$Label)
+            if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+              throw "$Label is missing: $Path"
+            }
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($Path)
+            if ($null -eq $icon) {
+              throw "$Label has no associated Windows icon resource: $Path"
+            }
+            $bitmap = $icon.ToBitmap()
+            try {
+              $periwinkle = 0
+              $lightBody = 0
+              for ($y = 0; $y -lt $bitmap.Height; $y += 2) {
+                for ($x = 0; $x -lt $bitmap.Width; $x += 2) {
+                  $c = $bitmap.GetPixel($x, $y)
+                  if ($c.B -ge 170 -and $c.R -ge 50 -and $c.R -le 150 -and $c.G -ge 50 -and $c.G -le 150) { $periwinkle += 1 }
+                  if ($c.R -ge 180 -and $c.G -ge 180 -and $c.B -ge 225 -and $c.A -ge 200) { $lightBody += 1 }
+                }
+              }
+              if ($periwinkle -lt 15) {
+                throw "$Label icon is missing the Android periwinkle launcher field (samples=$periwinkle): $Path"
+              }
+              if ($lightBody -lt 5) {
+                throw "$Label icon is missing Dash's light body from the Android launcher (samples=$lightBody): $Path"
+              }
+              Write-Host ("{0} icon verified ({1} periwinkle / {2} body samples): {3}" -f $Label, $periwinkle, $lightBody, $Path)
+            } finally {
+              $bitmap.Dispose()
+              $icon.Dispose()
+            }
+          }
+
+          $installer = @(Get-ChildItem -LiteralPath 'artifacts' -File -Filter '*-setup.exe')
+          if ($installer.Count -ne 1) { throw "Expected one installer in artifacts, found $($installer.Count)." }
+          Test-DroidIcon -Path $installer[0].FullName -Label 'NSIS setup executable'
+
+          $droidExe = $null
+          foreach ($directory in @(
+            (Join-Path $env:LOCALAPPDATA 'Droid'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Droid'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\com.droid.windows')
+          )) {
+            foreach ($exeName in @('Droid.exe', 'droid-windows.exe')) {
+              $candidate = Join-Path $directory $exeName
+              if (Test-Path -LiteralPath $candidate -PathType Leaf) { $droidExe = $candidate; break }
+            }
+            if ($droidExe) { break }
+          }
+          if (-not $droidExe) {
+            $found = @(Get-ChildItem -Path $env:LOCALAPPDATA -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in @('Droid.exe', 'droid-windows.exe') } | Select-Object -First 1)
+            if ($found.Count -ge 1) { $droidExe = $found[0].FullName }
+          }
+          if (-not $droidExe) { throw 'Installed Droid executable was not found for icon verification.' }
+          $installRoot = Split-Path -Parent $droidExe
+          Test-DroidIcon -Path $droidExe -Label 'Installed Droid executable'
+
+          $uninstaller = @(Get-ChildItem -LiteralPath $installRoot -File -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'uninstall' } | Select-Object -First 1)
+          if ($uninstaller.Count -lt 1) { throw "Expected an NSIS uninstaller executable under $installRoot." }
+          Test-DroidIcon -Path $uninstaller[0].FullName -Label 'Installed NSIS uninstaller'
+
+          $wshShell = New-Object -ComObject WScript.Shell
+          $expectedTarget = [System.IO.Path]::GetFullPath($droidExe)
+          foreach ($shortcutRoot in @(
+            @{ Label = 'Start Menu'; Path = (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') },
+            @{ Label = 'Desktop'; Path = [Environment]::GetFolderPath('Desktop') }
+          )) {
+            $links = @(Get-ChildItem -LiteralPath $shortcutRoot.Path -Recurse -File -Filter 'Droid*.lnk' -ErrorAction SilentlyContinue)
+            if ($links.Count -eq 0) {
+              if ($shortcutRoot.Label -eq 'Desktop') {
+                Write-Host 'No Desktop shortcut was created by NSIS currentUser install; skipping desktop shortcut icon check.'
+                continue
+              }
+              throw "Expected a Droid $($shortcutRoot.Label) shortcut, but none was found."
+            }
+            $matched = $false
+            foreach ($lnk in $links) {
+              $link = $wshShell.CreateShortcut($lnk.FullName)
+              if (-not $link.TargetPath) { continue }
+              $target = [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($link.TargetPath))
+              if ($target -ine $expectedTarget) { continue }
+              $iconLocation = ($link.IconLocation -replace ',\s*-?\d+$', '').Trim()
+              if ($iconLocation) {
+                $iconPath = [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($iconLocation))
+                if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+                  throw "$($shortcutRoot.Label) shortcut points at a missing icon: $iconLocation"
+                }
+              }
+              Write-Host "$($shortcutRoot.Label) shortcut verified: $($lnk.FullName) -> $target"
+              $matched = $true
+              break
+            }
+            if (-not $matched) {
+              throw "No Droid $($shortcutRoot.Label) shortcut targets the installed executable: $expectedTarget"
+            }
+          }
 
       - name: Upload NSIS installer and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

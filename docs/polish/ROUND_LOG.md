@@ -42,6 +42,7 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 | 19 | CUA lease idle TTL, expiry events and diagnostics | U-02, U-06 |
 | 20 | Background idle-lease sweeper for whole-task glow | U-02, U-06 |
 | 21 | Expanded product-quality recovery: CUA active-run heartbeat, v2 Settings center, Sidebar/Welcome/motion polish, brand raster/ICO validation | U-02, U-06, B-02, P-01, A-02 |
+| 22 | Exact Android Dash animation port (rig/draw/greeting lifecycle) and Android launcher face as the single Windows icon source from committed originals | D-02, D-05, B-02, B-04, P-01 |
 
 ---
 
@@ -302,8 +303,9 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
     replaced because its exact component/DOM was not identified; Radix was not added.
   - **Brand and hosted validation:** deterministic conversion from authentic Android vectors only (no
     AI-generated imagery; sources/licences documented in `brand/README.md`); generator `--check` now parses
-    and validates PNG dimensions/signatures and multi-size ICO directory entries (16/24/32/48/64/128/256),
-    and CI checks the raster/ICO asset list before the installer build.
+    and validates PNG dimensions/signatures and multi-size ICO directory entries (16/24/32/48/64/128/256
+    in the old set; superseded in Round 22 by the official Tauri CLI ICO with 16/24/32/48/64/256), and CI
+    checks the raster/ICO asset list before the installer build.
 - **Files:** `.github/workflows/ci.yml`, `brand/README.md`, `scripts/generate-brand-icons.py`,
   `src-tauri/src/{broker,cua,pi_runtime,settings}.rs`, `src/App.tsx`, `src/App.control.test.tsx`,
   `src/App.test.tsx`, `src/components/{ChatView,ChatView.test,Composer,Dash,Dash.test,MessageItem,SettingsModal,SettingsModal.test,Sidebar,Sidebar.test}.tsx`,
@@ -325,3 +327,49 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
   Windows shell scale factors (shortcut-arrow overlay is not a defect), and all 29 genuine before/after UI
   state screenshots. These remain unverified; no production-ready or visual-complete claim is made while they
   are outstanding.
+
+### Round 22 — Exact Android Dash port and launcher-face icon
+
+- **Implemented:**
+  - **Untouched Android originals:** vendored `Dash.kt`, `Home.kt`, the launcher/logo/splash/monochrome
+    vectors, adaptive descriptor and `tools/icons.py` byte-exactly from
+    `deutche042-ctrl/droid-android11` @ `345d42c63c0235076f3a9ce1a7a80200e0c750f2` under
+    `src/assets/mascot/android/` at their upstream relative paths, with `README.md`, `SOURCE.md` and
+    `SHA256SUMS.txt`. The old `brand/android/` copies were removed after their references were updated.
+  - **Mascot port:** `src/lib/dash/rig.ts` rewritten to match Android `DashRig` (all 23 damped springs plus
+    `hop`, enter gestures, moves, gaze/blink/breath/glance life layer, call rings, taps, `settle`/`follow`/
+    `poke`/`beat`/lifecycle); new `src/lib/dash/draw.ts` ports `drawDash`/`drawEye`/`drawCall`/`antenna`
+    geometry, colours, gradients and shadows one-for-one from `Dash.kt` on Canvas2D. No new runtime
+    dependency, remote URL or raster animation; offline and low-end friendly.
+  - **Dash lifecycle:** `Dash.tsx` keeps one canvas and one rAF loop across renders and feel changes
+    (quick frames per rAF, slow life ~30 fps), pauses when hidden/not intersecting and settles on resume,
+    and with reduced motion settles statically without scheduling rAF. A fresh `happy` mount starts from
+    IDLE and enters the Android hop so the greeting plays on initial launch/Home/New tab.
+  - **Greeting parity with `Home.kt`:** unified Welcome now starts HAPPY on Home/new empty session and
+    returns to IDLE after 1400 ms; a new session key restarts the 1400 ms greeting on the same mounted
+    canvas without flicker/remount.
+  - **Icon source of truth:** `scripts/generate-brand-icons.py` reads the new originals paths and renders
+    the exact Android launcher SVG face to a 1024×1024 RGBA master
+    `src-tauri/icons/droid-mascot-source.png`; the official Tauri 2 CLI pinned at
+    `@tauri-apps/cli@2.13.1` generates `32x32.png`, `128x128.png`, `128x128@2x.png` (256 px) and
+    `icon.ico` (16/24/32/48/64/256 32-bit RGBA). `icon.png` and `public/droid-icon.png` are master copies;
+    non-Windows/unreferenced CLI outputs were removed. `tauri.conf.json` bundle icons list the 32/128/
+    128@2x/ICO set. `brand/README.md` redirects to `src/assets/mascot/`.
+  - **Checks:** generator `--check` validates master/sized PNGs are RGBA 8-bit at exact sizes, the ICO has
+    the expected 16/24/32/48/64/256 entries with matching payloads, and the originals hashes/tauri config
+    match. Hosted CI brand list updated and a new Windows step checks the icon resource pixels on the setup
+    EXE, installed EXE, NSIS uninstaller and Start Menu/Desktop shortcuts.
+- **Files:** `.github/workflows/ci.yml`, `brand/README.md`, `brand/android/` (deleted), `public/droid-icon.png`,
+  `scripts/generate-brand-icons.py`, `src-tauri/icons/{droid-mascot-source.png,32x32.png,128x128.png,128x128@2x.png,icon.png,icon.ico}`,
+  `src-tauri/tauri.conf.json`, `src/assets/mascot/**`, `src/components/{Dash.tsx,Dash.test.tsx,ChatView.tsx,ChatView.greeting.test.tsx}`,
+  `src/lib/dash/{rig.ts,rig.test.ts,draw.ts,draw.test.ts}`, `src/lib/brand.test.ts`,
+  `docs/polish/{ROUND_LOG.md,IMPROVEMENT_LEDGER.md,ANDROID_PARITY_MATRIX.md}`.
+- **Local static/asset inspection (not a build):** `python scripts/generate-brand-icons.py --check` passed;
+  Pillow inspection confirmed master 1024×1024 RGBA opaque full-bleed, resized PNGs matching master,
+  ICO entries equal 32×32/original master 256 payload and 32-bit RGBA; `git diff --check` clean.
+- **Coverage:** hosted `windows-2025` CI result pending on push; no local builds/tests/typecheck/lint ran.
+- **Unverified / manual Windows acceptance required:** interactive launch/Home/New tab/New session animation
+  (Tests A–C), minimize/restore/navigation/session-switch/restart lifecycle (Test D), and actual shell/EXE/
+  setup/installed shortcut/Start Menu/taskbar/native window/uninstaller icon appearance (Test E), including
+  icon rendering at Windows scale factors and UAC/uninstaller GUI. Hosted CI can only verify source,
+  resources and icon pixels, not visual animation smoothness or shell rendering.

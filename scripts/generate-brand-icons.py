@@ -1,40 +1,49 @@
-"""Generate Droid Windows brand assets directly from the Android vector XMLs.
+"""Generate Droid Windows brand assets from the authoritative Android vectors.
 
-The Android reference drawables in ``brand/android`` are the single source of
-truth. Nothing in this script hand-copies coordinates: paths, gradients,
-alphas and viewports are parsed from:
+The untouched Android reference files live in ``src/assets/mascot/android``
+(see ``SOURCE.md`` and ``SHA256SUMS.txt`` beside them). Nothing in this script
+hand-copies coordinates: paths, gradients, alphas and viewports are parsed from:
 
-- ``brand/android/ic_launcher_background.xml``
-- ``brand/android/ic_launcher_foreground.xml``
-- ``brand/android/ic_logo.xml``
+- ``.../res/drawable/ic_launcher_background.xml``
+- ``.../res/drawable/ic_launcher_foreground.xml``
+- ``.../res/drawable/ic_logo.xml``
 
 Outputs:
 - ``public/droid-icon.svg`` (launcher icon as SVG)
 - ``public/droid-logo.svg`` (monochrome Dash mark, ``currentColor``)
-- ``src-tauri/icons/{icon.png,32x32.png,128x128.png,icon.ico}``
-- ``public/droid-icon.png``
+- ``src-tauri/icons/droid-mascot-source.png`` (1024x1024 RGBA master)
+- ``src-tauri/icons/{32x32.png,128x128.png,128x128@2x.png,icon.png,icon.ico}``
+- ``public/droid-icon.png`` (1024x1024 copy of the master)
 
-Usage (development time only, requires Pillow for raster outputs):
+Usage (development time only):
     python scripts/generate-brand-icons.py
-    python scripts/generate-brand-icons.py --check   # no Pillow needed
+    python scripts/generate-brand-icons.py --check   # stdlib only
 
-``--check`` validates both the committed SVGs against the Android XML sources
-and the committed raster/ICO outputs (PNG signature and dimensions plus every
-ICO directory entry and its embedded payload) with the standard library.
+Generation renders ``public/droid-icon.svg`` at 1024x1024 in headless
+Chromium/Edge, converts the screenshot to RGBA with Pillow, then runs the
+official Tauri 2 CLI (version pinned below and in ``package-lock.json``) to
+produce the icon set. ``--check`` validates the committed SVGs against the
+Android XML sources and the committed PNG/ICO outputs (signatures, dimensions,
+RGBA colour type, ICO directory entries and embedded payloads) using only the
+standard library.
 """
 from __future__ import annotations
 
 import argparse
-import math
-import re
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
 ROOT = Path(__file__).resolve().parent.parent
-ANDROID_DIR = ROOT / "brand" / "android"
+ANDROID_DIR = (
+    ROOT / "src" / "assets" / "mascot" / "android" / "app" / "src" / "main" / "res" / "drawable"
+)
 ICON_DIR = ROOT / "src-tauri" / "icons"
 PUBLIC_DIR = ROOT / "public"
 
@@ -369,20 +378,31 @@ def check_committed_svg() -> list[str]:
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 EXPECTED_PNG_SIZES = {
+    ICON_DIR / "droid-mascot-source.png": 1024,
     ICON_DIR / "icon.png": 1024,
     PUBLIC_DIR / "droid-icon.png": 1024,
+    ICON_DIR / "128x128@2x.png": 256,
     ICON_DIR / "128x128.png": 128,
     ICON_DIR / "32x32.png": 32,
 }
-EXPECTED_ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+EXPECTED_ICO_SIZES = (16, 24, 32, 48, 64, 256)
+TAURI_CLI_VERSION = "2.13.1"
 
 
-def _png_dimensions(data: bytes) -> tuple[int, int] | None:
-    if len(data) < 24 or data[:8] != PNG_MAGIC or data[12:16] != b"IHDR":
+def _png_ihdr(data: bytes) -> tuple[int, int, int, int] | None:
+    """Return (width, height, bit depth, colour type) from a PNG IHDR."""
+    if len(data) < 26 or data[:8] != PNG_MAGIC or data[12:16] != b"IHDR":
         return None
     width = int.from_bytes(data[16:20], "big")
     height = int.from_bytes(data[20:24], "big")
-    return width, height
+    bit_depth = data[24]
+    colour_type = data[25]
+    return width, height, bit_depth, colour_type
+
+
+def _png_dimensions(data: bytes) -> tuple[int, int] | None:
+    ihdr = _png_ihdr(data)
+    return None if ihdr is None else (ihdr[0], ihdr[1])
 
 
 def check_committed_rasters() -> list[str]:
@@ -403,11 +423,20 @@ def check_committed_rasters() -> list[str]:
             problems.append(
                 f"{path.relative_to(ROOT)}: expected {expected_size}x{expected_size}, got {dims[0]}x{dims[1]}"
             )
+        ihdr = _png_ihdr(data)
+        if ihdr is not None and (ihdr[2], ihdr[3]) != (8, 6):
+            problems.append(
+                f"{path.relative_to(ROOT)}: expected 8-bit RGBA PNG (bit depth 8, colour type 6), got depth {ihdr[2]}, type {ihdr[3]}"
+            )
 
+    master_png = raster_bytes.get(ICON_DIR / "droid-mascot-source.png")
     icon_png = raster_bytes.get(ICON_DIR / "icon.png")
     public_png = raster_bytes.get(PUBLIC_DIR / "droid-icon.png")
-    if icon_png is not None and public_png is not None and icon_png != public_png:
-        problems.append("public/droid-icon.png differs from src-tauri/icons/icon.png")
+    if master_png is not None:
+        if icon_png is not None and icon_png != master_png:
+            problems.append("src-tauri/icons/icon.png differs from the RGBA master")
+        if public_png is not None and public_png != master_png:
+            problems.append("public/droid-icon.png differs from the RGBA master")
 
     ico_path = ICON_DIR / "icon.ico"
     rel_ico = ico_path.relative_to(ROOT)
@@ -419,7 +448,7 @@ def check_committed_rasters() -> list[str]:
             problems.append(f"{rel_ico}: not a valid ICO header")
         else:
             count = int.from_bytes(data[4:6], "little")
-            entries: list[tuple[int, int, int, int]] = []
+            entries: list[tuple[int, int, int, int, int]] = []
             for index in range(count):
                 offset = 6 + index * 16
                 if offset + 16 > len(data):
@@ -427,17 +456,20 @@ def check_committed_rasters() -> list[str]:
                     break
                 width = data[offset] or 256
                 height = data[offset + 1] or 256
+                bpp = int.from_bytes(data[offset + 6 : offset + 8], "little")
                 size = int.from_bytes(data[offset + 8 : offset + 12], "little")
                 payload_offset = int.from_bytes(data[offset + 12 : offset + 16], "little")
-                entries.append((width, height, size, payload_offset))
-            actual_sizes = sorted({width for width, _h, _s, _o in entries if width == _h})
+                entries.append((width, height, bpp, size, payload_offset))
+            actual_sizes = sorted({width for width, _h, _b, _s, _o in entries if width == _h})
             if tuple(actual_sizes) != EXPECTED_ICO_SIZES:
                 problems.append(
                     f"{rel_ico}: expected sizes {list(EXPECTED_ICO_SIZES)}, got {actual_sizes}"
                 )
-            for width, height, size, payload_offset in entries:
+            for width, height, bpp, size, payload_offset in entries:
                 if width != height:
                     problems.append(f"{rel_ico}: non-square entry {width}x{height}")
+                if bpp != 32:
+                    problems.append(f"{rel_ico}: entry {width}x{height} is {bpp}-bit, expected 32-bit RGBA")
                 if size <= 0 or payload_offset + size > len(data):
                     problems.append(
                         f"{rel_ico}: entry {width}x{height} extends past the end of the file"
@@ -445,380 +477,128 @@ def check_committed_rasters() -> list[str]:
                     continue
                 payload = data[payload_offset : payload_offset + size]
                 if payload[:8] == PNG_MAGIC:
-                    dims = _png_dimensions(payload)
-                    if dims != (width, height):
+                    ihdr = _png_ihdr(payload)
+                    if ihdr is None or (ihdr[0], ihdr[1]) != (width, height):
                         problems.append(
-                            f"{rel_ico}: PNG entry {width}x{height} reports {dims}"
+                            f"{rel_ico}: PNG entry {width}x{height} reports {None if ihdr is None else ihdr[:2]}"
                         )
-                elif len(payload) >= 8 and int.from_bytes(payload[:4], "little") == 40:
+                    elif (ihdr[2], ihdr[3]) != (8, 6):
+                        problems.append(
+                            f"{rel_ico}: PNG entry {width}x{height} is not 8-bit RGBA"
+                        )
+                elif len(payload) >= 16 and int.from_bytes(payload[:4], "little") == 40:
                     # BITMAPINFOHEADER: biHeight includes the XOR and AND masks.
                     dib_width = int.from_bytes(payload[4:8], "little")
                     dib_height = abs(int.from_bytes(payload[8:12], "little")) // 2
+                    dib_bpp = int.from_bytes(payload[14:16], "little")
                     if (dib_width, dib_height) != (width, height):
                         problems.append(
                             f"{rel_ico}: bitmap entry {width}x{height} reports {dib_width}x{dib_height}"
                         )
+                    if dib_bpp != 32:
+                        problems.append(f"{rel_ico}: bitmap entry {width}x{height} is {dib_bpp}-bit")
                 else:
                     problems.append(f"{rel_ico}: entry {width}x{height} has an unknown payload")
     return problems
 
 
 # --------------------------------------------------------------------------
-# Path parsing and rasterization (Pillow)
+# Generation (development only: headless Edge/Chromium + Pillow + Tauri CLI)
 # --------------------------------------------------------------------------
 
-_TOKEN_RE = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
 
-
-def _tokenize(path_data: str) -> list[str]:
-    return _TOKEN_RE.findall(path_data.replace(",", " ").replace("\n", " "))
-
-
-def _arc_points(
-    start: tuple[float, float],
-    rx: float,
-    ry: float,
-    rotation: float,
-    large_arc: bool,
-    sweep: bool,
-    end: tuple[float, float],
-    steps: int = 24,
-) -> list[tuple[float, float]]:
-    x0, y0 = start
-    x1, y1 = end
-    if rx == 0 or ry == 0 or (x0 == x1 and y0 == y1):
-        return [end]
-    phi = math.radians(rotation)
-    cos_phi, sin_phi = math.cos(phi), math.sin(phi)
-    dx, dy = (x0 - x1) / 2.0, (y0 - y1) / 2.0
-    x0p = cos_phi * dx + sin_phi * dy
-    y0p = -sin_phi * dx + cos_phi * dy
-    rx, ry = abs(rx), abs(ry)
-    lam = (x0p * x0p) / (rx * rx) + (y0p * y0p) / (ry * ry)
-    if lam > 1.0:
-        scale = math.sqrt(lam)
-        rx *= scale
-        ry *= scale
-    numerator = max(0.0, rx * rx * ry * ry - rx * rx * y0p * y0p - ry * ry * x0p * x0p)
-    denominator = rx * rx * y0p * y0p + ry * ry * x0p * x0p
-    factor = math.sqrt(numerator / denominator) if denominator != 0 else 0.0
-    if large_arc == sweep:
-        factor = -factor
-    cxp = factor * (rx * y0p / ry)
-    cyp = factor * (-ry * x0p / rx)
-    cx = cos_phi * cxp - sin_phi * cyp + (x0 + x1) / 2.0
-    cy = sin_phi * cxp + cos_phi * cyp + (y0 + y1) / 2.0
-
-    def angle(ux: float, uy: float, vx: float, vy: float) -> float:
-        dot = ux * vx + uy * vy
-        length = math.hypot(ux, uy) * math.hypot(vx, vy)
-        value = max(-1.0, min(1.0, dot / length)) if length else 1.0
-        sign = -1.0 if ux * vy - uy * vx < 0 else 1.0
-        return sign * math.acos(value)
-
-    theta1 = angle(1.0, 0.0, (x0p - cxp) / rx, (y0p - cyp) / ry)
-    delta = angle(
-        (x0p - cxp) / rx,
-        (y0p - cyp) / ry,
-        (-x0p - cxp) / rx,
-        (-y0p - cyp) / ry,
-    )
-    if not sweep and delta > 0:
-        delta -= 2 * math.pi
-    elif sweep and delta < 0:
-        delta += 2 * math.pi
-    points: list[tuple[float, float]] = []
-    for index in range(1, steps + 1):
-        theta = theta1 + delta * index / steps
-        px = cx + rx * math.cos(theta) * cos_phi - ry * math.sin(theta) * sin_phi
-        py = cy + rx * math.cos(theta) * sin_phi + ry * math.sin(theta) * cos_phi
-        points.append((px, py))
-    return points
-
-
-def path_to_subpaths(path_data: str, steps: int = 20) -> list[tuple[list[tuple[float, float]], bool]]:
-    """Flatten Android pathData into subpath polygons and closed flags."""
-    tokens = _tokenize(path_data)
-    index = 0
-    command = ""
-    cx = cy = 0.0
-    start_x = start_y = 0.0
-    last_ctrl: tuple[float, float] | None = None
-    last_cmd = ""
-    subpaths: list[tuple[list[tuple[float, float]], bool]] = []
-    current: list[tuple[float, float]] = []
-
-    def num() -> float:
-        nonlocal index
-        value = float(tokens[index])
-        index += 1
-        return value
-
-    def flush(closed: bool) -> None:
-        nonlocal current
-        if len(current) >= 2:
-            subpaths.append((current, closed))
-        current = []
-
-    while index < len(tokens):
-        token = tokens[index]
-        if token.isalpha():
-            command = token
-            index += 1
-        elif command == "":
-            index += 1
-            continue
-        elif command in ("M", "m"):
-            command = "L" if command == "M" else "l"
-        elif command == "Z":
-            index += 1
-            continue
-        elif command == "z":
-            index += 1
-            continue
-
-        rel = command.islower()
-        upper = command.upper()
-
-        if upper == "M":
-            x, y = num(), num()
-            if rel:
-                x, y = cx + x, cy + y
-            flush(False)
-            cx, cy = x, y
-            start_x, start_y = x, y
-            current = [(cx, cy)]
-            last_ctrl = None
-            last_cmd = "M"
-            continue
-        if upper == "Z":
-            flush(True)
-            current = [(start_x, start_y)]
-            cx, cy = start_x, start_y
-            last_ctrl = None
-            last_cmd = "Z"
-            continue
-        if upper == "L":
-            x, y = num(), num()
-            if rel:
-                x, y = cx + x, cy + y
-            cx, cy = x, y
-            current.append((cx, cy))
-            last_ctrl = None
-        elif upper == "H":
-            x = num()
-            cx = cx + x if rel else x
-            current.append((cx, cy))
-            last_ctrl = None
-        elif upper == "V":
-            y = num()
-            cy = cy + y if rel else y
-            current.append((cx, cy))
-            last_ctrl = None
-        elif upper == "C":
-            x1, y1, x2, y2, x, y = (num() for _ in range(6))
-            if rel:
-                x1, y1, x2, y2, x, y = cx + x1, cy + y1, cx + x2, cy + y2, cx + x, cy + y
-            for step in range(1, steps + 1):
-                t = step / steps
-                mt = 1 - t
-                px = mt**3 * cx + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t**3 * x
-                py = mt**3 * cy + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t**3 * y
-                current.append((px, py))
-            last_ctrl = (x2, y2)
-            cx, cy = x, y
-        elif upper == "S":
-            x2, y2, x, y = (num() for _ in range(4))
-            if rel:
-                x2, y2, x, y = cx + x2, cy + y2, cx + x, cy + y
-            if last_ctrl is not None and last_cmd in ("C", "S"):
-                x1, y1 = 2 * cx - last_ctrl[0], 2 * cy - last_ctrl[1]
-            else:
-                x1, y1 = cx, cy
-            for step in range(1, steps + 1):
-                t = step / steps
-                mt = 1 - t
-                px = mt**3 * cx + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t**3 * x
-                py = mt**3 * cy + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t**3 * y
-                current.append((px, py))
-            last_ctrl = (x2, y2)
-            cx, cy = x, y
-        elif upper == "Q":
-            x1, y1, x, y = (num() for _ in range(4))
-            if rel:
-                x1, y1, x, y = cx + x1, cy + y1, cx + x, cy + y
-            for step in range(1, steps + 1):
-                t = step / steps
-                mt = 1 - t
-                px = mt * mt * cx + 2 * mt * t * x1 + t * t * x
-                py = mt * mt * cy + 2 * mt * t * y1 + t * t * y
-                current.append((px, py))
-            last_ctrl = (x1, y1)
-            cx, cy = x, y
-        elif upper == "T":
-            x, y = num(), num()
-            if rel:
-                x, y = cx + x, cy + y
-            if last_ctrl is not None and last_cmd in ("Q", "T"):
-                x1, y1 = 2 * cx - last_ctrl[0], 2 * cy - last_ctrl[1]
-            else:
-                x1, y1 = cx, cy
-            for step in range(1, steps + 1):
-                t = step / steps
-                mt = 1 - t
-                px = mt * mt * cx + 2 * mt * t * x1 + t * t * x
-                py = mt * mt * cy + 2 * mt * t * y1 + t * t * y
-                current.append((px, py))
-            last_ctrl = (x1, y1)
-            cx, cy = x, y
-        elif upper == "A":
-            rx, ry, rotation = num(), num(), num()
-            large_arc = num() != 0.0
-            sweep = num() != 0.0
-            x, y = num(), num()
-            if rel:
-                x, y = cx + x, cy + y
-            current.extend(_arc_points((cx, cy), rx, ry, rotation, large_arc, sweep, (x, y), steps))
-            cx, cy = x, y
-            last_ctrl = None
-        else:
-            index += 1
-            continue
-        last_cmd = upper
-    flush(False)
-    return subpaths
-
-
-def _fill_mask(size: tuple[int, int], vector: AndroidVector, item: VectorPath) -> "Image.Image":
-    from PIL import Image, ImageChops, ImageDraw
-
-    width, height = size
-    sx = width / vector.viewport_width
-    sy = height / vector.viewport_height
-    mask = Image.new("L", size, 0)
-    for points, _closed in path_to_subpaths(item.path_data):
-        scaled = [(x * sx, y * sy) for x, y in points]
-        if len(scaled) < 3:
-            continue
-        layer = Image.new("L", size, 0)
-        ImageDraw.Draw(layer).polygon(scaled, fill=255)
-        if item.fill_type.lower() == "evenodd":
-            mask = ImageChops.logical_xor(mask.convert("1"), layer.convert("1")).convert("L")
-        else:
-            mask = ImageChops.lighter(mask, layer)
-    return mask
-
-
-def _paint_fill(image: "Image.Image", vector: AndroidVector, item: VectorPath) -> None:
-    from PIL import Image, ImageDraw
-
-    width, height = image.size
-    sx = width / vector.viewport_width
-    sy = height / vector.viewport_height
-    mask = _fill_mask((width, height), vector, item)
-    if item.fill_gradient is None:
-        if item.fill is None:
-            return
-        layer = Image.new("RGBA", (width, height), item.fill)
-        alpha = layer.getchannel("A")
-        alpha = Image.composite(alpha, Image.new("L", (width, height), 0), mask)
-        layer.putalpha(alpha)
-        image.alpha_composite(layer)
-        return
-    gradient = item.fill_gradient
-    grad = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    pixels = grad.load()
-    stops = gradient.stops
-    if gradient.kind == "radial":
-        cx = gradient.attrs.get("centerX", 0.0) * sx
-        cy = gradient.attrs.get("centerY", 0.0) * sy
-        radius = max(1e-6, gradient.attrs.get("gradientRadius", 1.0) * max(sx, sy))
-    else:
-        x1 = gradient.attrs.get("startX", 0.0) * sx
-        y1 = gradient.attrs.get("startY", 0.0) * sy
-        x2 = gradient.attrs.get("endX", 0.0) * sx
-        y2 = gradient.attrs.get("endY", 0.0) * sy
-        dx, dy = x2 - x1, y2 - y1
-        denom = dx * dx + dy * dy or 1.0
-
-    def sample(t: float) -> tuple[int, int, int, int]:
-        t = max(0.0, min(1.0, t))
-        if t <= stops[0][0]:
-            return stops[0][1]
-        for idx in range(1, len(stops)):
-            lo, hi = stops[idx - 1], stops[idx]
-            if t <= hi[0]:
-                span = (hi[0] - lo[0]) or 1.0
-                f = (t - lo[0]) / span
-                return tuple(
-                    round(lo[1][channel] + (hi[1][channel] - lo[1][channel]) * f)
-                    for channel in range(4)
-                )
-        return stops[-1][1]
-
-    bbox = mask.getbbox()
-    if bbox is None:
-        return
-    left, top, right, bottom = bbox
-    for y in range(top, bottom):
-        for x in range(left, right):
-            if mask.getpixel((x, y)) == 0:
+def _find_browser() -> Path:
+    override = os.environ.get("DROID_BROWSER")
+    candidates = [Path(override)] if override else []
+    if sys.platform == "win32":
+        for base in (os.environ.get("PROGRAMFILES(X86)"), os.environ.get("PROGRAMFILES"), os.environ.get("LOCALAPPDATA")):
+            if not base:
                 continue
-            if gradient.kind == "radial":
-                t = math.hypot(x + 0.5 - cx, y + 0.5 - cy) / radius
-            else:
-                t = ((x + 0.5 - x1) * dx + (y + 0.5 - y1) * dy) / denom
-            pixels[x, y] = sample(t)
-    alpha = grad.getchannel("A")
-    grad.putalpha(Image.composite(alpha, Image.new("L", (width, height), 0), mask))
-    image.alpha_composite(grad)
+            for rel in (
+                "Microsoft/Edge/Application/msedge.exe",
+                "Google/Chrome/Application/chrome.exe",
+            ):
+                candidates.append(Path(base) / rel)
+    else:
+        for name in ("msedge", "chromium", "chromium-browser", "google-chrome"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SystemExit("No Chromium/Edge browser found; set DROID_BROWSER to its executable path.")
 
 
-def _paint_stroke(image: "Image.Image", vector: AndroidVector, item: VectorPath) -> None:
-    from PIL import Image, ImageDraw
-
-    if item.stroke is None or item.stroke_width <= 0:
-        return
-    width, height = image.size
-    sx = width / vector.viewport_width
-    sy = height / vector.viewport_height
-    stroke_px = max(1, round(item.stroke_width * (sx + sy) / 2.0))
-    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    radius = stroke_px / 2.0
-    for points, closed in path_to_subpaths(item.path_data):
-        scaled = [(x * sx, y * sy) for x, y in points]
-        if closed:
-            scaled = scaled + [scaled[0]]
-        if len(scaled) < 2:
-            continue
-        draw.line(scaled, fill=item.stroke, width=stroke_px, joint="curve")
-        if item.stroke_line_cap == "round" or item.stroke_line_join == "round":
-            for px, py in scaled:
-                draw.ellipse((px - radius, py - radius, px + radius, py + radius), fill=item.stroke)
-    image.alpha_composite(layer)
-
-
-def render_vector(vector: AndroidVector, size: int, canvas: "Image.Image | None" = None):
+def render_master(svg_text: str) -> None:
     from PIL import Image
 
-    image = canvas if canvas is not None else Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    for item in vector.paths:
-        _paint_fill(image, vector, item)
-    for item in vector.paths:
-        _paint_stroke(image, vector, item)
-    return image
+    browser = _find_browser()
+    html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{{margin:0;padding:0;width:1024px;height:1024px;background:transparent;overflow:hidden}}
+svg{{display:block;width:1024px;height:1024px}}
+</style></head><body>{svg_text}</body></html>"""
+    with tempfile.TemporaryDirectory(prefix="droid-icon-") as tmp:
+        tmp_path = Path(tmp)
+        page = tmp_path / "render.html"
+        shot = tmp_path / "render.png"
+        profile = tmp_path / "profile"
+        page.write_text(html, encoding="utf-8")
+        subprocess.run(
+            [
+                str(browser),
+                "--headless=new",
+                "--disable-gpu",
+                "--hide-scrollbars",
+                "--force-device-scale-factor=1",
+                "--window-size=1024,1024",
+                "--default-background-color=00000000",
+                f"--user-data-dir={profile}",
+                f"--screenshot={shot}",
+                page.as_uri(),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        image = Image.open(shot).convert("RGBA")
+    if image.size != (1024, 1024):
+        raise SystemExit(f"Rendered icon has unexpected size {image.size}; expected 1024x1024.")
+    ICON_DIR.mkdir(parents=True, exist_ok=True)
+    PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
+    image.save(ICON_DIR / "droid-mascot-source.png", format="PNG", optimize=True)
+    image.save(ICON_DIR / "icon.png", format="PNG", optimize=True)
+    image.save(PUBLIC_DIR / "droid-icon.png", format="PNG", optimize=True)
 
 
-def render_launcher(size: int = 1024):
-    from PIL import Image
-
-    background = load_vector(BACKGROUND_XML)
-    foreground = load_vector(FOREGROUND_XML)
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    render_vector(background, size, image)
-    render_vector(foreground, size, image)
-    return image
+def generate_with_tauri_cli() -> None:
+    npx = shutil.which("npx.cmd" if sys.platform == "win32" else "npx") or "npx"
+    subprocess.run(
+        [
+            npx,
+            "--yes",
+            f"@tauri-apps/cli@{TAURI_CLI_VERSION}",
+            "icon",
+            str(ICON_DIR / "droid-mascot-source.png"),
+            "--output",
+            str(ICON_DIR),
+        ],
+        check=True,
+    )
+    # Keep only the Windows/Tauri icon set referenced by tauri.conf.json and
+    # brand checks; remove the other platform outputs the CLI also writes.
+    for extra in ("android", "ios"):
+        target = ICON_DIR / extra
+        if target.exists():
+            shutil.rmtree(target)
+    for pattern in ("icon.icns", "64x64.png", "StoreLogo.png", "Square*.png"):
+        for target in ICON_DIR.glob(pattern):
+            target.unlink()
+    # The CLI resizes icon.png to 512 px; keep the canonical RGBA master there
+    # and in public/ so both public and installer-facing PNGs match 1:1.
+    master = ICON_DIR / "droid-mascot-source.png"
+    shutil.copyfile(master, ICON_DIR / "icon.png")
+    shutil.copyfile(master, PUBLIC_DIR / "droid-icon.png")
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -826,7 +606,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="validate committed SVGs and raster/ICO outputs against the Android XML sources",
+        help="validate committed SVGs and PNG/ICO outputs against the Android XML sources",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -839,27 +619,23 @@ def main(argv: Iterable[str] | None = None) -> int:
         print("Brand assets match the Android vector XML sources and raster/ICO outputs are valid.")
         return 0
 
-    from PIL import Image  # imported lazily so --check works without Pillow
-
     background = load_vector(BACKGROUND_XML)
     foreground = load_vector(FOREGROUND_XML)
     logo = load_vector(LOGO_XML)
 
     ICON_DIR.mkdir(parents=True, exist_ok=True)
     PUBLIC_DIR.mkdir(parents=True, exist_ok=True)
-    SVG_ICON.write_text(launcher_svg(background, foreground), encoding="utf-8", newline="\n")
+    icon_svg = launcher_svg(background, foreground)
+    SVG_ICON.write_text(icon_svg, encoding="utf-8", newline="\n")
     SVG_LOGO.write_text(vector_to_svg(logo, monochrome=True), encoding="utf-8", newline="\n")
 
-    master = render_launcher(1024)
-    master.save(ICON_DIR / "icon.png")
-    master.save(PUBLIC_DIR / "droid-icon.png")
-    master.resize((128, 128), Image.LANCZOS).save(ICON_DIR / "128x128.png")
-    master.resize((32, 32), Image.LANCZOS).save(ICON_DIR / "32x32.png")
-    master.resize((256, 256), Image.LANCZOS).save(
-        ICON_DIR / "icon.ico",
-        format="ICO",
-        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-    )
+    render_master(icon_svg)
+    generate_with_tauri_cli()
+    problems = check_committed_svg() + check_committed_rasters()
+    if problems:
+        for problem in problems:
+            print(f"ERROR: {problem}", file=sys.stderr)
+        return 1
     print("Generated Droid brand assets from", ANDROID_DIR)
     return 0
 

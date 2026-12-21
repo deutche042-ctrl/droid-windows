@@ -100,6 +100,17 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 
 ---
 
+## 8. Android mascot and launcher icon restoration (Round 22)
+
+| ID | Severity | Finding | Evidence (baseline) | Disposition |
+|----|----------|---------|---------------------|-------------|
+| D-05 | **High** | Windows Dash used an approximate port: rig/draw formulas, spring set, life layer, gestures and entry transitions differed from Android `Dash.kt`; Welcome showed HAPPY forever and did not return to IDLE after the Android 1400 ms greeting. | `src/lib/dash/rig.ts`, old `Dash.tsx`, `ChatView.tsx` Welcome, Android `Dash.kt`/`Home.kt`. | Fixed in Round 22: full `DashRig` and Canvas2D `drawDash` port; stable single canvas/rAF loop; fresh HAPPY mount enters Android hop; Welcome returns to IDLE after 1400 ms and restarts for a new session on the same canvas; reduced motion settles statically. Interactive animation smoothness/lifecycle remains **manual acceptance**. |
+| D-06 | **Low** | Android originals were partially copied under `brand/android/` without mascot code, provenance hashes or extraction method. | `brand/android/` old copies. | Fixed in Round 22: untouched originals (`Dash.kt`, `Home.kt`, launcher/logo/splash/mono XMLs, adaptive descriptor, `tools/icons.py`) at upstream paths under `src/assets/mascot/android/` with `README.md`, `SOURCE.md`, `SHA256SUMS.txt`; old folder removed. |
+| B-04 | **High** | Windows executable/installer/shortcut icon was not guaranteed to be the exact Android launcher smiling face; old manual/vector conversion was not the shared source of truth. | `src-tauri/icons/`, `public/droid-icon.*`, `scripts/generate-brand-icons.py`. | Fixed in Round 22: 1024×1024 RGBA master rendered from exact Android launcher SVG, official Tauri CLI 2.13.1 generates 32/128/128@2x PNG + 16/24/32/48/64/256 RGBA ICO, `icon.png`/`public/droid-icon.png` master copies, bundle icon list updated, generator `--check` and hosted CI verify assets plus setup/installed EXE/uninstaller/shortcut icon pixel samples. Shell scale-factor/visual icon acceptance remains **manual**. |
+| B-05 | **Medium** | No automated check read icon pixels from the built setup EXE, installed app EXE, NSIS uninstaller or shortcuts. | `.github/workflows/ci.yml`. | Improved in Round 22: hosted Windows step extracts associated icons and checks Android periwinkle field and light body samples on setup EXE, installed EXE, uninstaller and Start Menu/Desktop shortcuts. Interactive taskbar/title-bar/UAC icon visuals remain **manual**. |
+
+---
+
 ## Severity summary at baseline
 
 - Critical: S-01, U-01, U-02 (3)

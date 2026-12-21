@@ -123,4 +123,38 @@ describe("Dash", () => {
     expect(screen.getByRole("img", { name: "Dash waiting" })).toBeInTheDocument();
     unmount();
   });
+
+  it("keeps one frame loop across feel and label updates instead of restarting", () => {
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCancel = globalThis.cancelAnimationFrame;
+    const originalUserAgent = navigator.userAgent;
+    const raf = vi.fn(() => 7);
+    const cancel = vi.fn();
+    globalThis.requestAnimationFrame = raf as unknown as typeof globalThis.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = cancel as unknown as typeof globalThis.cancelAnimationFrame;
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+    try {
+      configureMotion({ followSystem: false, reducedMotion: false, speed: 1 });
+      const { rerender, unmount } = render(<Dash size={48} feel="happy" label="Dash" />);
+      expect(raf).toHaveBeenCalledTimes(1);
+      const canvas = screen.getByRole("img", { name: "Dash" });
+      rerender(<Dash size={48} feel="happy" label="Dash greeting" />);
+      rerender(<Dash size={48} feel="idle" label="Dash idle" />);
+      expect(screen.getByRole("img", { name: "Dash idle" })).toBe(canvas);
+      expect(raf).toHaveBeenCalledTimes(1);
+      expect(cancel).not.toHaveBeenCalled();
+      unmount();
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCancel;
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: originalUserAgent,
+      });
+    }
+  });
 });
