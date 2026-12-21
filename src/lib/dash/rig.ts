@@ -407,6 +407,7 @@ export class DashRig {
   private beatFeel: Feel = FEELS.idle;
   private beatFor = 0;
   private sayFor = 0;
+  private level: () => number = () => 0;
   private moves: Move[] = [];
   private nextBlink = 1.2 + Math.random() * 2.4;
   private blinkT = -1;
@@ -494,6 +495,10 @@ export class DashRig {
     if (feel !== FEELS.idle) {
       this.snapToTargets(this.effectiveFeel());
     }
+  }
+
+  setLevel(provider: () => number): void {
+    this.level = provider;
   }
 
   get feel(): Feel {
@@ -735,6 +740,7 @@ export class DashRig {
   private targets(f: Feel, dt: number): void {
     const t = this.feelFor;
     const T = this.time;
+    const energy = this.calm ? 0 : Math.max(0, Math.min(1, this.level()));
     this.open.set(f.open);
     this.smile.set(f.smile);
     this.eyes.set(f.size + 0.05 * this.callE);
@@ -800,6 +806,8 @@ export class DashRig {
       if (f.call) {
         st += 0.015 * Math.sin(T * 2.2);
       }
+      st += 0.03 * energy * Math.sin(T * 4.2);
+      tl += 0.02 * energy * Math.sin(T * 3.1 + 0.5);
     }
     if (this.sayFor > 0) {
       ln *= 0.3;
