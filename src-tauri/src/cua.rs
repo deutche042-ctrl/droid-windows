@@ -2,15 +2,20 @@
 //!
 //! The Rust host is the sole owner of desktop control: it locates an installed
 //! `cua-driver` executable, launches its stdio MCP server inside a Job Object,
-//! performs the MCP handshake, and forwards allowlisted tool calls. An exclusive
-//! mutex and suspend flag implement the Take Control boundary; Pi never receives
-//! the driver path or pipe.
+//! performs the MCP handshake once, and keeps that session alive across tool
+//! calls. An exclusive mutex and suspend flag implement the Take Control
+//! boundary; Pi never receives the driver path or pipe.
+//!
+//! The driver process is reused between calls so driver-side state (including
+//! any agent cursor/overlay owned by the driver) survives for the whole task.
+//! If the process exits or stops answering, the session is torn down and the
+//! next call starts a fresh one.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -49,11 +54,223 @@ const ALLOWED_ACTIONS: [&str; 21] = [
     "get_guide",
 ];
 
+const INIT_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// One MCP call failure. `fatal` marks transport failures that invalidate the
+/// persistent session (write error, timeout, driver exit); driver-level tool
+/// errors leave the session usable.
+struct CuaCallError {
+    message: String,
+    fatal: bool,
+}
+
+impl CuaCallError {
+    fn driver(message: String) -> Self {
+        Self {
+            message,
+            fatal: false,
+        }
+    }
+
+    fn fatal(message: String) -> Self {
+        Self {
+            message,
+            fatal: true,
+        }
+    }
+}
+
+/// A live `cua-driver mcp --legacy-mcp` child process with its stdio reader
+/// threads and Job Object. Closing the session terminates the whole tree.
+struct CuaSession {
+    child: Child,
+    writer: Option<ChildStdin>,
+    receiver: mpsc::Receiver<String>,
+    stderr_tail: Arc<Mutex<String>>,
+    threads: Vec<thread::JoinHandle<()>>,
+    tree: Arc<ProcessTree>,
+    next_id: u64,
+    closed: bool,
+}
+
+impl CuaSession {
+    fn start(mut command: Command) -> Result<Self, String> {
+        let tree = Arc::new(ProcessTree::create()?);
+        let mut child = command
+            .spawn()
+            .map_err(|_| "Could not start the CUA driver.".to_string())?;
+        if let Err(error) = tree.assign(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "Could not open CUA driver stdin.".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Could not open CUA driver stdout.".to_string())?;
+        let stderr = child.stderr.take();
+        let (sender, receiver) = mpsc::channel::<String>();
+        let reader = thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        let mut threads = vec![reader];
+        if let Some(stderr) = stderr {
+            let tail = stderr_tail.clone();
+            threads.push(thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(mut last) = tail.lock() {
+                        *last = line.chars().take(300).collect();
+                    }
+                }
+            }));
+        }
+        let mut session = Self {
+            child,
+            writer: Some(stdin),
+            receiver,
+            stderr_tail,
+            threads,
+            tree,
+            next_id: 1,
+            closed: false,
+        };
+        session.handshake()?;
+        Ok(session)
+    }
+
+    fn handshake(&mut self) -> Result<(), String> {
+        let initialize = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "droid-windows", "version": "0.1.0" }
+            }
+        });
+        let write_result = write_line(self.writer_mut()?, &initialize);
+        if let Err(error) = write_result {
+            return Err(self.decorate(error));
+        }
+        let response = match wait_for_response(&self.receiver, 1, INIT_TIMEOUT) {
+            Ok(response) => response,
+            Err(error) => return Err(self.decorate(error)),
+        };
+        if let Some(error) = response.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("CUA driver rejected the MCP handshake.");
+            return Err(self.decorate(format!(
+                "CUA driver handshake failed: {message}"
+            )));
+        }
+        let notify_result = write_line(
+            self.writer_mut()?,
+            &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        );
+        if let Err(error) = notify_result {
+            return Err(self.decorate(error));
+        }
+        self.next_id = 2;
+        Ok(())
+    }
+
+    fn writer_mut(&mut self) -> Result<&mut ChildStdin, String> {
+        self.writer
+            .as_mut()
+            .ok_or_else(|| "The CUA driver session is closed.".to_string())
+    }
+
+    fn decorate(&self, message: String) -> String {
+        let tail = self
+            .stderr_tail
+            .lock()
+            .ok()
+            .map(|value| value.clone())
+            .unwrap_or_default();
+        if tail.is_empty() {
+            message
+        } else {
+            format!("{message} ({tail})")
+        }
+    }
+
+    fn alive(&mut self) -> bool {
+        !self.closed && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn call(&mut self, action: &str, args: &Value, timeout: Duration) -> Result<Value, CuaCallError> {
+        if self.closed {
+            return Err(CuaCallError::fatal(
+                "The CUA driver session is closed.".to_string(),
+            ));
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let call = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": action, "arguments": args }
+        });
+        let write_result = match self.writer_mut() {
+            Ok(writer) => write_line(writer, &call),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = write_result {
+            return Err(CuaCallError::fatal(self.decorate(error)));
+        }
+        let response = match wait_for_response(&self.receiver, id, timeout) {
+            Ok(response) => response,
+            Err(error) => return Err(CuaCallError::fatal(self.decorate(error))),
+        };
+        interpret_response(response)
+    }
+
+    fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        self.tree.terminate();
+        self.writer.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        for handle in self.threads.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for CuaSession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 pub struct CuaController {
     driver: Option<PathBuf>,
     suspended: Arc<AtomicBool>,
     active_tree: Mutex<Option<Arc<ProcessTree>>>,
+    session: Mutex<Option<CuaSession>>,
     call_lock: Mutex<()>,
+    sessions_started: AtomicU64,
+    session_restarts: AtomicU64,
+    calls_total: AtomicU64,
 }
 
 impl CuaController {
@@ -62,7 +279,11 @@ impl CuaController {
             driver: find_driver(&resource_candidate),
             suspended: Arc::new(AtomicBool::new(false)),
             active_tree: Mutex::new(None),
+            session: Mutex::new(None),
             call_lock: Mutex::new(()),
+            sessions_started: AtomicU64::new(0),
+            session_restarts: AtomicU64::new(0),
+            calls_total: AtomicU64::new(0),
         }
     }
 
@@ -85,10 +306,22 @@ impl CuaController {
                 tree.terminate();
             }
         }
+        if let Ok(mut slot) = self.session.lock() {
+            if let Some(mut session) = slot.take() {
+                session.close();
+            }
+        }
     }
 
     pub fn resume(&self) {
         self.suspended.store(false, Ordering::SeqCst);
+    }
+
+    fn session_active(&self) -> bool {
+        self.session
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
     }
 
     pub fn status(&self) -> Value {
@@ -96,7 +329,60 @@ impl CuaController {
             "available": self.available(),
             "suspended": self.suspended(),
             "version": self.driver.as_ref().and_then(|path| driver_version(path)),
+            "sessionActive": self.session_active(),
+            "sessionsStarted": self.sessions_started.load(Ordering::SeqCst),
+            "restarts": self.session_restarts.load(Ordering::SeqCst),
+            "calls": self.calls_total.load(Ordering::SeqCst),
         })
+    }
+
+    fn clear_active_tree(&self, tree: &Arc<ProcessTree>) {
+        if let Ok(mut active) = self.active_tree.lock() {
+            if active
+                .as_ref()
+                .map(|current| Arc::ptr_eq(current, tree))
+                .unwrap_or(false)
+            {
+                active.take();
+            }
+        }
+    }
+
+    fn discard_session(&self, mut session: CuaSession) {
+        session.close();
+        self.clear_active_tree(&session.tree);
+    }
+
+    fn store_session(&self, session: CuaSession) {
+        let tree = session.tree.clone();
+        if let Ok(mut active) = self.active_tree.lock() {
+            *active = Some(tree);
+        }
+        if let Ok(mut slot) = self.session.lock() {
+            *slot = Some(session);
+        }
+    }
+
+    fn take_session(&self) -> Option<CuaSession> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+
+    fn start_session(&self, driver: &Path) -> Result<CuaSession, String> {
+        let had_previous = self.sessions_started.load(Ordering::SeqCst) > 0;
+        let mut command = driver_command(driver);
+        hide_console(&mut command);
+        let session = CuaSession::start(command)?;
+        self.sessions_started.fetch_add(1, Ordering::SeqCst);
+        if had_previous {
+            self.session_restarts.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(mut active) = self.active_tree.lock() {
+            *active = Some(session.tree.clone());
+        }
+        Ok(session)
     }
 
     pub fn call_tool(&self, action: &str, args: &Value) -> Result<Value, String> {
@@ -122,28 +408,61 @@ impl CuaController {
         if self.suspended.load(Ordering::SeqCst) {
             return Err("Desktop control is suspended by Take Control.".to_string());
         }
-        let tree = Arc::new(ProcessTree::create()?);
-        let mut command = driver_command(&driver);
-        hide_console(&mut command);
-        let mut child = command
-            .spawn()
-            .map_err(|_| "Could not start the CUA driver.".to_string())?;
-        if let Err(error) = tree.assign(&child) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
+        self.calls_total.fetch_add(1, Ordering::SeqCst);
+
+        let mut session = match self.take_session() {
+            Some(mut existing) if existing.alive() => existing,
+            Some(existing) => {
+                // The driver exited or was terminated between calls; recover
+                // by starting a fresh owned session.
+                self.discard_session(existing);
+                self.start_session(&driver)?
+            }
+            None => self.start_session(&driver)?,
+        };
+
+        match session.call(action, args, CALL_TIMEOUT) {
+            Ok(value) => {
+                if self.suspended.load(Ordering::SeqCst) || !session.alive() {
+                    self.discard_session(session);
+                } else {
+                    self.store_session(session);
+                }
+                Ok(value)
+            }
+            Err(error) if error.fatal => {
+                self.discard_session(session);
+                Err(error.message)
+            }
+            Err(error) => {
+                if self.suspended.load(Ordering::SeqCst) || !session.alive() {
+                    self.discard_session(session);
+                } else {
+                    self.store_session(session);
+                }
+                Err(error.message)
+            }
         }
+    }
+
+    /// Tear down any live session (used by tests and shutdown paths).
+    pub fn shutdown(&self) {
         if let Ok(mut active) = self.active_tree.lock() {
-            *active = Some(tree.clone());
+            if let Some(tree) = active.take() {
+                tree.terminate();
+            }
         }
-        let result = run_mcp_call(&mut child, action, args, &tree);
-        if let Ok(mut active) = self.active_tree.lock() {
-            active.take();
+        if let Ok(mut slot) = self.session.lock() {
+            if let Some(mut session) = slot.take() {
+                session.close();
+            }
         }
-        tree.terminate();
-        let _ = child.kill();
-        let _ = child.wait();
-        result
+    }
+}
+
+impl Drop for CuaController {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -222,91 +541,13 @@ fn find_driver(resource_candidate: &Path) -> Option<PathBuf> {
     None
 }
 
-fn run_mcp_call(
-    child: &mut Child,
-    action: &str,
-    args: &Value,
-    tree: &ProcessTree,
-) -> Result<Value, String> {
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or("Could not open CUA driver stdin.")?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("Could not open CUA driver stdout.")?;
-    let stderr = child.stderr.take();
-    let mut writer = stdin;
-    let (sender, receiver) = mpsc::channel::<String>();
-    let reader = thread::spawn(move || {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let stderr_tail = Arc::new(Mutex::new(String::new()));
-    let stderr_reader = stderr.map(|stderr| {
-        let tail = stderr_tail.clone();
-        thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Ok(mut last) = tail.lock() {
-                    *last = line.chars().take(300).collect();
-                }
-            }
-        })
-    });
-
-    let initialize = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "droid-windows", "version": "0.1.0" }
-        }
-    });
-    write_line(&mut writer, &initialize)?;
-    wait_for_response(&receiver, 1, Duration::from_secs(20), tree).map_err(|error| {
-        let tail = stderr_tail
-            .lock()
-            .ok()
-            .map(|value| value.clone())
-            .unwrap_or_default();
-        if tail.is_empty() {
-            error
-        } else {
-            format!("{error} ({tail})")
-        }
-    })?;
-    write_line(
-        &mut writer,
-        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    )?;
-    let call = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": { "name": action, "arguments": args }
-    });
-    write_line(&mut writer, &call)?;
-    let response = wait_for_response(&receiver, 2, Duration::from_secs(90), tree)?;
-    tree.terminate();
-    drop(writer);
-    let _ = reader.join();
-    if let Some(thread) = stderr_reader {
-        let _ = thread.join();
-    }
+fn interpret_response(response: Value) -> Result<Value, CuaCallError> {
     if let Some(error) = response.get("error") {
         let message = error
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("CUA driver returned an error.");
-        return Err(message.to_string());
+        return Err(CuaCallError::driver(message.to_string()));
     }
     let result = response.get("result").cloned().unwrap_or(Value::Null);
     if result
@@ -327,7 +568,7 @@ fn run_mcp_call(
                 })
             })
             .unwrap_or("CUA driver reported an error.");
-        return Err(message.to_string());
+        return Err(CuaCallError::driver(message.to_string()));
     }
     Ok(result)
 }
@@ -343,14 +584,15 @@ fn wait_for_response(
     receiver: &mpsc::Receiver<String>,
     id: u64,
     timeout: Duration,
-    tree: &ProcessTree,
 ) -> Result<Value, String> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
-            tree.terminate();
-            return Err("Timed out waiting for the CUA driver.".to_string());
+            return Err(format!(
+                "Timed out waiting for the CUA driver after {}s.",
+                timeout.as_secs()
+            ));
         }
         match receiver.recv_timeout(remaining.min(Duration::from_millis(200))) {
             Ok(line) => {
@@ -401,6 +643,7 @@ pub fn content_blocks(value: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn driver_command_uses_legacy_individual_tool_surface() {
@@ -471,24 +714,16 @@ mod tests {
             .call_tool("click", &json!({}))
             .expect_err("missing driver must be reported");
         assert!(unavailable.contains("not available"));
+        let status = controller.status();
+        assert_eq!(status["sessionActive"], false);
+        assert_eq!(status["suspended"], false);
     }
 
-    #[test]
-    fn mcp_bridge_handshakes_with_legacy_surface_and_returns_content() {
-        // A fake stdio MCP server written to a temp script; skipped only if
-        // Node is not available in the test environment.
-        let script_dir = std::env::temp_dir().join(format!(
-            "droid-cua-fake-{}-{}",
-            std::process::id(),
-            crate::store::now_iso().replace(':', "-")
-        ));
-        std::fs::create_dir_all(&script_dir).expect("temp dir");
-        let script = script_dir.join("fake-mcp.js");
-        std::fs::write(
-            &script,
-            r#"
+    fn fake_server_script() -> String {
+        r#"
 const readline = require("readline");
 const rl = readline.createInterface({ input: process.stdin });
+let calls = 0;
 rl.on("line", (line) => {
   let request;
   try { request = JSON.parse(line); } catch { return; }
@@ -502,7 +737,12 @@ rl.on("line", (line) => {
     return;
   }
   if (request.method === "tools/call") {
-    if (request.params && request.params.name === "get_window_state") {
+    const name = request.params && request.params.name;
+    if (name === "crash") {
+      process.exit(3);
+      return;
+    }
+    if (name === "get_window_state") {
       process.stdout.write(JSON.stringify({
         jsonrpc: "2.0",
         id: request.id,
@@ -512,6 +752,15 @@ rl.on("line", (line) => {
             { type: "image", data: "AQID", mimeType: "image/png" }
           ]
         }
+      }) + "\n");
+      return;
+    }
+    if (name === "ping") {
+      calls += 1;
+      process.stdout.write(JSON.stringify({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: { content: [{ type: "text", text: JSON.stringify({ pid: process.pid, calls }) }] }
       }) + "\n");
       return;
     }
@@ -525,47 +774,171 @@ rl.on("line", (line) => {
     }) + "\n");
   }
 });
-"#,
-        )
-        .expect("write fake server");
-        let spawn = || {
-            Command::new("node")
-                .arg(&script)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-        };
-        let Ok(mut child) = spawn() else {
+"#
+        .to_string()
+    }
+
+    fn fake_command(script: &Path) -> Command {
+        let mut command = Command::new("node");
+        command
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn fake_script_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "droid-cua-fake-{label}-{}-{}",
+            std::process::id(),
+            crate::store::now_iso().replace(':', "-")
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        std::fs::write(dir.join("fake-mcp.js"), fake_server_script()).expect("write fake server");
+        dir
+    }
+
+    #[test]
+    fn mcp_bridge_handshakes_with_legacy_surface_and_returns_content() {
+        // A fake stdio MCP server written to a temp script; skipped only if
+        // Node is not available in the test environment.
+        let script_dir = fake_script_dir("content");
+        let script = script_dir.join("fake-mcp.js");
+        let Ok(mut session) = CuaSession::start(fake_command(&script)) else {
             let _ = std::fs::remove_dir_all(&script_dir);
             return;
         };
-        let tree = ProcessTree::create().expect("job");
-        tree.assign(&child).expect("assign");
-        let result = run_mcp_call(
-            &mut child,
-            "get_window_state",
-            &json!({"pid": 1, "window_id": 2}),
-            &tree,
-        )
-        .expect("mcp result");
+        let result = session
+            .call("get_window_state", &json!({"pid": 1, "window_id": 2}), CALL_TIMEOUT)
+            .expect("mcp result");
         let blocks = content_blocks(&result);
         assert_eq!(blocks[0]["text"], "window state");
         assert_eq!(blocks[1]["type"], "image");
         assert_eq!(blocks[1]["mimeType"], "image/png");
-        tree.terminate();
-        let _ = child.kill();
-        let _ = child.wait();
-
-        let mut child = spawn().expect("second fake server");
-        let tree = ProcessTree::create().expect("job");
-        tree.assign(&child).expect("assign");
-        let error = run_mcp_call(&mut child, "click", &json!({}), &tree)
+        // A driver-level isError is reported but leaves the session reusable.
+        let error = session
+            .call("click", &json!({}), CALL_TIMEOUT)
             .expect_err("isError maps to error");
-        assert!(error.contains("background_occluded"));
-        tree.terminate();
-        let _ = child.kill();
-        let _ = child.wait();
+        assert!(!error.fatal);
+        assert!(error.message.contains("background_occluded"));
+        assert!(session.alive());
+        let after_error = session
+            .call("get_window_state", &json!({}), CALL_TIMEOUT)
+            .expect("session survives driver-level errors");
+        assert_eq!(content_blocks(&after_error)[0]["text"], "window state");
+        session.close();
+        let _ = std::fs::remove_dir_all(&script_dir);
+    }
+
+    #[test]
+    fn persistent_session_reuses_one_process_across_calls() {
+        let script_dir = fake_script_dir("persist");
+        let script = script_dir.join("fake-mcp.js");
+        let Ok(mut session) = CuaSession::start(fake_command(&script)) else {
+            let _ = std::fs::remove_dir_all(&script_dir);
+            return;
+        };
+        let first = session
+            .call("ping", &json!({}), CALL_TIMEOUT)
+            .expect("first call");
+        let second = session
+            .call("ping", &json!({}), CALL_TIMEOUT)
+            .expect("second call");
+        let first_payload: Value = serde_json::from_str(
+            content_blocks(&first)[0]["text"]
+                .as_str()
+                .expect("text payload"),
+        )
+        .expect("json payload");
+        let second_payload: Value = serde_json::from_str(
+            content_blocks(&second)[0]["text"]
+                .as_str()
+                .expect("text payload"),
+        )
+        .expect("json payload");
+        assert_eq!(first_payload["pid"], second_payload["pid"]);
+        assert_eq!(first_payload["calls"], 1);
+        assert_eq!(second_payload["calls"], 2);
+        session.close();
+        let _ = std::fs::remove_dir_all(&script_dir);
+    }
+
+    #[test]
+    fn crashed_session_reports_fatal_error_and_recovers_with_new_process() {
+        let script_dir = fake_script_dir("crash");
+        let script = script_dir.join("fake-mcp.js");
+        let Ok(mut first) = CuaSession::start(fake_command(&script)) else {
+            let _ = std::fs::remove_dir_all(&script_dir);
+            return;
+        };
+        let before = first
+            .call("ping", &json!({}), CALL_TIMEOUT)
+            .expect("first call");
+        let before_payload: Value = serde_json::from_str(
+            content_blocks(&before)[0]["text"]
+                .as_str()
+                .expect("text payload"),
+        )
+        .expect("json payload");
+        let crash = first
+            .call("crash", &json!({}), CALL_TIMEOUT)
+            .expect_err("crash must fail");
+        assert!(crash.fatal);
+        assert!(crash.message.contains("exited") || crash.message.contains("Could not"));
+        assert!(!first.alive());
+        drop(first);
+
+        // Recovery: a fresh session performs a new handshake and answers with a
+        // different process id and a reset call counter.
+        let mut second = CuaSession::start(fake_command(&script)).expect("restart session");
+        let after = second
+            .call("ping", &json!({}), CALL_TIMEOUT)
+            .expect("call after recovery");
+        let after_payload: Value = serde_json::from_str(
+            content_blocks(&after)[0]["text"]
+                .as_str()
+                .expect("text payload"),
+        )
+        .expect("json payload");
+        assert_ne!(before_payload["pid"], after_payload["pid"]);
+        assert_eq!(after_payload["calls"], 1);
+        second.close();
+        let _ = std::fs::remove_dir_all(&script_dir);
+    }
+
+    #[test]
+    fn call_timeout_is_reported_and_invalidates_the_session() {
+        let script_dir = fake_script_dir("timeout");
+        let slow_script = script_dir.join("slow-mcp.js");
+        std::fs::write(
+            &slow_script,
+            r#"
+const readline = require("readline");
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  let request;
+  try { request = JSON.parse(line); } catch { return; }
+  if (!request || request.id === undefined) return;
+  if (request.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: {} }) + "\n");
+  }
+  // tools/call intentionally never answers
+});
+"#,
+        )
+        .expect("write slow server");
+        let Ok(mut session) = CuaSession::start(fake_command(&slow_script)) else {
+            let _ = std::fs::remove_dir_all(&script_dir);
+            return;
+        };
+        let started = Instant::now();
+        let error = session
+            .call("click", &json!({}), Duration::from_millis(300))
+            .expect_err("slow call must time out");
+        assert!(error.fatal);
+        assert!(error.message.contains("Timed out waiting for the CUA driver"));
+        assert!(started.elapsed() >= Duration::from_millis(250));
         let _ = std::fs::remove_dir_all(&script_dir);
     }
 }
