@@ -1528,9 +1528,7 @@ mod tests {
                     let (lock, cvar) = &*slot;
                     let guard = lock.lock().expect("approval lock");
                     let (guard, _) = cvar
-                        .wait_timeout_while(guard, Duration::from_secs(5), |value| {
-                            value.is_none()
-                        })
+                        .wait_timeout_while(guard, Duration::from_secs(5), |value| value.is_none())
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     *guard
                 })

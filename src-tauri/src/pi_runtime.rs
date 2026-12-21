@@ -2367,10 +2367,7 @@ mod tests {
                 took.get("cancelledConversationId").and_then(Value::as_str),
                 Some(conversation.id.as_str())
             );
-            assert_eq!(
-                took.get("deniedApprovals").and_then(Value::as_u64),
-                Some(0)
-            );
+            assert_eq!(took.get("deniedApprovals").and_then(Value::as_u64), Some(0));
             assert!(took.get("seq").and_then(Value::as_u64).unwrap_or(0) > 0);
             assert!(runtime.lock().active.is_none());
             assert!(!run_dir.exists());
@@ -2392,17 +2389,26 @@ mod tests {
                 .expect_err("suspended control must block sends");
             assert!(blocked.contains("taken by the user"));
             assert_eq!(
-                runtime.cua_status().get("suspended").and_then(Value::as_bool),
+                runtime
+                    .cua_status()
+                    .get("suspended")
+                    .and_then(Value::as_bool),
                 Some(true)
             );
 
             let resumed = runtime.cua_resume();
-            assert_eq!(resumed.get("suspended").and_then(Value::as_bool), Some(false));
+            assert_eq!(
+                resumed.get("suspended").and_then(Value::as_bool),
+                Some(false)
+            );
             let took_seq = took.get("seq").and_then(Value::as_u64).unwrap_or(0);
             let resumed_seq = resumed.get("seq").and_then(Value::as_u64).unwrap_or(0);
             assert!(resumed_seq > took_seq);
             assert_eq!(
-                runtime.cua_status().get("suspended").and_then(Value::as_bool),
+                runtime
+                    .cua_status()
+                    .get("suspended")
+                    .and_then(Value::as_bool),
                 Some(false)
             );
             let _ = fs::remove_dir_all(root);
