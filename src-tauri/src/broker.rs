@@ -193,13 +193,14 @@ pub fn start_broker(
         conversation_id,
     });
     let stop_thread = stop.clone();
+    let thread_token = token.clone();
     thread::spawn(move || {
         while !stop_thread.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-                    handle_connection(&mut stream, &context, &token);
+                    handle_connection(&mut stream, &context, &thread_token);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(20));

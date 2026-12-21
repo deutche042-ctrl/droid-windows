@@ -513,7 +513,7 @@ impl PiRuntime {
     }
 
     pub fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
-        let mut inner = self.lock();
+        let inner = self.lock();
         inner.settings_store.save(&settings)?;
         if let Ok(mut shared) = inner.settings.lock() {
             *shared = settings.clone();
