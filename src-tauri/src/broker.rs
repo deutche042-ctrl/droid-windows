@@ -1564,6 +1564,16 @@ mod tests {
         assert!(desktop_control_policy("move_cursor", &json!({"scope": "desktop"})).is_err());
         assert!(desktop_control_policy("click", &json!({"delivery_mode": "auto"})).is_err());
 
+        // Omitting delivery_mode is background-first; a background refusal is
+        // never silently retried as a foreground takeover.
+        let default_delivery = desktop_control_policy(
+            "click",
+            &json!({"target": {"kind": "window", "pid": 1, "window_id": 2}}),
+        )
+        .expect("default delivery allowed");
+        assert!(!default_delivery.always_approve);
+        assert!(!default_delivery.foreground);
+
         let background = desktop_control_policy(
             "click",
             &json!({"target": {"kind": "window", "pid": 1, "window_id": 2}, "delivery_mode": "background"}),

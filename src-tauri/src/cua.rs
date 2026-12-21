@@ -56,9 +56,11 @@ const ALLOWED_ACTIONS: [&str; 21] = [
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
-/// Default idle window for the exclusive desktop-control lease. The lease is
-/// renewed only when the owning run dispatches another CUA action; model
-/// thinking/streaming does not keep desktop control alive indefinitely.
+/// Default lease deadline for the exclusive desktop-control lease. A lease is
+/// renewed by the runtime heartbeat only while the owning Pi run is verified
+/// alive, not cancelled, and still owns the lease; a missing/crashed/cancelled
+/// run releases it immediately. `expire_idle_lease` remains a defensive TTL
+/// backstop for callers without runtime ownership information.
 const DEFAULT_LEASE_IDLE_TTL: Duration = Duration::from_secs(90);
 
 fn unix_now_ms() -> u64 {
@@ -79,10 +81,11 @@ pub struct ControlLeaseInfo {
     pub lease_id: u64,
     pub created_at_ms: u64,
     pub last_activity_ms: u64,
+    pub last_heartbeat_ms: u64,
     pub expires_at_ms: u64,
 }
 
-/// Details needed to emit a `control-state` release after idle expiry.
+/// Details needed to emit a `control-state` release after lease expiry/cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeaseExpiry {
     pub run_id: String,
@@ -527,6 +530,7 @@ impl CuaController {
             if lease.run_id == run_id && lease.conversation_id == conversation_id {
                 lease.actions += 1;
                 lease.last_activity_ms = now;
+                lease.last_heartbeat_ms = now;
                 lease.expires_at_ms = now.saturating_add(ttl_ms);
                 return Ok(LeaseOutcome {
                     newly_acquired: false,
@@ -546,12 +550,38 @@ impl CuaController {
             lease_id: seq,
             created_at_ms: now,
             last_activity_ms: now,
+            last_heartbeat_ms: now,
             expires_at_ms: now.saturating_add(ttl_ms),
         });
         Ok(LeaseOutcome {
             newly_acquired: true,
             seq,
         })
+    }
+
+    /// Renew an existing lease from the runtime heartbeat without counting a
+    /// desktop action or rotating the lease id. Returns `true` only when the
+    /// exact run/conversation still owns the lease and control is not
+    /// suspended by Take Control.
+    pub fn renew_task_lease(&self, run_id: &str, conversation_id: &str) -> bool {
+        if self.suspended() {
+            return false;
+        }
+        let now = unix_now_ms();
+        let ttl_ms = self.lease_ttl.as_millis().max(1).min(u128::from(u64::MAX)) as u64;
+        let mut guard = self
+            .lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(lease) = guard.as_mut() else {
+            return false;
+        };
+        if lease.run_id != run_id || lease.conversation_id != conversation_id {
+            return false;
+        }
+        lease.last_heartbeat_ms = now;
+        lease.expires_at_ms = now.saturating_add(ttl_ms);
+        true
     }
 
     /// Release the lease when `run_id` owns it; tears down the persistent driver
@@ -626,6 +656,7 @@ impl CuaController {
                 "leaseId": lease.lease_id,
                 "createdAtMs": lease.created_at_ms,
                 "lastActivityAtMs": lease.last_activity_ms,
+                "lastHeartbeatAtMs": lease.last_heartbeat_ms,
                 "expiresAtMs": lease.expires_at_ms,
                 "expiresInMs": lease.expires_at_ms.saturating_sub(now),
             })
@@ -654,6 +685,7 @@ impl CuaController {
             "lastCall": last_call,
             "lastError": last_error,
             "controlSeq": self.current_control_seq(),
+            "leaseTtlMs": self.lease_ttl.as_millis().min(u128::from(u64::MAX)) as u64,
             "lease": lease,
         })
     }
@@ -1225,6 +1257,75 @@ mod tests {
         assert!(controller.expire_idle_lease().is_none());
         std::thread::sleep(Duration::from_millis(260));
         assert!(controller.expire_idle_lease().is_some());
+        assert!(controller.lease().is_none());
+    }
+
+    #[test]
+    fn runtime_heartbeat_renews_lease_without_counting_actions_and_survives_many_ttls() {
+        // A 40ms lease is the same state machine as the 90s production window:
+        // heartbeat renewals should keep one lease alive across an inter-action
+        // gap several times longer than the nominal TTL.
+        let controller = CuaController::with_lease_ttl(
+            PathBuf::from("missing-cua-driver.exe"),
+            Duration::from_millis(40),
+        );
+        let first = controller
+            .acquire_task_lease("run-heartbeat", "conv-heartbeat")
+            .expect("lease");
+        let initial = controller.lease().expect("initial lease");
+        let mut previous_heartbeat = initial.last_heartbeat_ms;
+        let mut previous_expiry = initial.expires_at_ms;
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(15));
+            assert!(controller.renew_task_lease("run-heartbeat", "conv-heartbeat"));
+            let current = controller.lease().expect("still leased");
+            assert_eq!(current.lease_id, first.seq);
+            assert_eq!(current.actions, 1, "heartbeats are not desktop actions");
+            assert_eq!(current.last_activity_ms, initial.last_activity_ms);
+            assert!(current.last_heartbeat_ms >= previous_heartbeat);
+            assert!(current.expires_at_ms >= previous_expiry);
+            previous_heartbeat = current.last_heartbeat_ms;
+            previous_expiry = current.expires_at_ms;
+        }
+        // More than three nominal TTLs have elapsed without a new action and
+        // without releasing the lease.
+        assert!(controller.expire_idle_lease().is_none());
+        assert!(controller.lease().is_some());
+
+        // Wrong run/conversation heartbeats cannot renew or hijack the lease.
+        assert!(!controller.renew_task_lease("run-other", "conv-heartbeat"));
+        assert!(!controller.renew_task_lease("run-heartbeat", "conv-other"));
+        assert!(!controller.renew_task_lease("", ""));
+        assert_eq!(controller.lease().expect("still owned").run_id, "run-heartbeat");
+
+        // An action still counts and refreshes the activity timestamp.
+        let acted = controller
+            .acquire_task_lease("run-heartbeat", "conv-heartbeat")
+            .expect("action");
+        assert!(!acted.newly_acquired);
+        assert_eq!(controller.lease().expect("acted").actions, 2);
+
+        // Take Control revokes immediately and blocks heartbeat renewal.
+        controller.take_control();
+        assert!(controller.lease().is_none());
+        assert!(!controller.renew_task_lease("run-heartbeat", "conv-heartbeat"));
+    }
+
+    #[test]
+    fn failed_action_does_not_release_the_task_lease_prematurely() {
+        let controller = CuaController::new(PathBuf::from("missing-cua-driver.exe"));
+        let lease = controller
+            .acquire_task_lease("run-fail", "conv-fail")
+            .expect("lease");
+        let error = controller
+            .call_tool("click", &json!({}))
+            .expect_err("driver unavailable");
+        assert!(error.contains("driver_unavailable"));
+        let held = controller.lease().expect("task-scoped lease stays held");
+        assert_eq!(held.lease_id, lease.seq);
+        assert_eq!(controller.status()["lastError"]["code"], "driver_unavailable");
+        let released = controller.release_task_lease("run-fail").expect("released");
+        assert!(released > lease.seq);
         assert!(controller.lease().is_none());
     }
 

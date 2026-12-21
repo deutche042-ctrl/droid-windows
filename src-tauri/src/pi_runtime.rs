@@ -289,6 +289,7 @@ fn sweep_idle_cua_lease(inner: &Arc<Mutex<Inner>>) -> Option<crate::cua::LeaseEx
                 "active": false,
                 "suspended": false,
                 "expired": true,
+                "reason": "idle_timeout",
                 "runId": expired.run_id,
                 "conversationId": expired.conversation_id,
                 "seq": expired.seq,
@@ -298,7 +299,98 @@ fn sweep_idle_cua_lease(inner: &Arc<Mutex<Inner>>) -> Option<crate::cua::LeaseEx
     expired
 }
 
-/// Keep the edge-glow/task lease from outliving its idle TTL even when the
+/// Result of the runtime-owned lease heartbeat/cleanup pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LeaseRelease {
+    expiry: LeaseExpiry,
+    reason: &'static str,
+    expired: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveLeaseHealth {
+    Healthy,
+    Cancelled,
+    Exited,
+    Missing,
+    OwnerMismatch,
+}
+
+/// Runtime-owned heartbeat for the exclusive desktop-control lease.
+///
+/// A lease is renewed only when the active Pi run matches the lease owner,
+/// is not cancelled, and its adapter child is still running. That keeps the
+/// edge glow alive through long model thinking/streaming/waiting gaps without
+/// letting a cancelled, crashed, replaced, or abandoned run hold control.
+/// Anything that fails verification is released immediately so the UI gets a
+/// sequenced `active:false` event with an explicit reason.
+fn heartbeat_cua_lease(inner: &Arc<Mutex<Inner>>) -> Option<LeaseRelease> {
+    let (release, handle) = {
+        let mut inner = inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lease = inner.cua.lease()?;
+        let health = match inner.active.as_mut() {
+            Some(active)
+                if active.run_id == lease.run_id
+                    && active.conversation_id == lease.conversation_id =>
+            {
+                if active.cancelled.load(Ordering::SeqCst) {
+                    ActiveLeaseHealth::Cancelled
+                } else {
+                    match active.child.try_wait() {
+                        Ok(None) => ActiveLeaseHealth::Healthy,
+                        Ok(Some(_)) | Err(_) => ActiveLeaseHealth::Exited,
+                    }
+                }
+            }
+            Some(_) => ActiveLeaseHealth::OwnerMismatch,
+            None => ActiveLeaseHealth::Missing,
+        };
+        if health == ActiveLeaseHealth::Healthy
+            && inner
+                .cua
+                .renew_task_lease(&lease.run_id, &lease.conversation_id)
+        {
+            return None;
+        }
+        let reason = match health {
+            ActiveLeaseHealth::Healthy => "lease_invalid",
+            ActiveLeaseHealth::Cancelled => "cancelled",
+            ActiveLeaseHealth::Exited => "crashed",
+            ActiveLeaseHealth::Missing => "abandoned",
+            ActiveLeaseHealth::OwnerMismatch => "owner_mismatch",
+        };
+        let seq = inner.cua.release_task_lease(&lease.run_id)?;
+        (
+            LeaseRelease {
+                expiry: LeaseExpiry {
+                    run_id: lease.run_id,
+                    conversation_id: lease.conversation_id,
+                    seq,
+                },
+                reason,
+                expired: false,
+            },
+            inner.app_handle.clone(),
+        )
+    };
+    emit_control_state(
+        &handle,
+        json!({
+            "active": false,
+            "suspended": false,
+            "expired": release.expired,
+            "reason": release.reason,
+            "runId": release.expiry.run_id,
+            "conversationId": release.expiry.conversation_id,
+            "seq": release.expiry.seq,
+        }),
+    );
+    Some(release)
+}
+
+/// Keep the edge-glow/task lease aligned with the live owning Pi run while the
 /// agent streams nothing and the settings panel is closed. The thread holds
 /// only a `Weak` reference and exits after the runtime is dropped.
 fn spawn_cua_lease_watcher(inner: Arc<Mutex<Inner>>) {
@@ -311,7 +403,7 @@ fn spawn_cua_lease_watcher(inner: Arc<Mutex<Inner>>) {
             let Some(inner) = weak.upgrade() else {
                 break;
             };
-            let _ = sweep_idle_cua_lease(&inner);
+            let _ = heartbeat_cua_lease(&inner);
         });
 }
 
@@ -625,7 +717,7 @@ impl PiRuntime {
     }
 
     pub fn cua_status(&self) -> Value {
-        let _ = self.expire_idle_cua_lease();
+        let _ = heartbeat_cua_lease(&self.inner);
         let inner = self.lock();
         let mut status = inner.cua.status();
         if let Some(obj) = status.as_object_mut() {
@@ -1405,7 +1497,7 @@ impl PiRuntime {
 
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
-            let _ = self.expire_idle_cua_lease();
+            let _ = heartbeat_cua_lease(&self.inner);
             if line.trim().is_empty() {
                 continue;
             }
@@ -1708,6 +1800,158 @@ mod tests {
         fs::write(resources.join("adapter").join("provider.js"), b"stub").expect("provider");
         fs::write(resources.join("adapter").join("droid-broker.ts"), b"stub")
             .expect("broker extension");
+    }
+
+    fn attach_active_run(
+        runtime: &PiRuntime,
+        run_id: &str,
+        conversation_id: &str,
+        cancelled: bool,
+        exited: bool,
+    ) {
+        let mut command = Command::new("cmd");
+        if exited {
+            command.args(["/C", "exit", "0"]);
+        } else {
+            command.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test run");
+        let tree = ProcessTree::create().expect("job");
+        let stdin = child.stdin.take().expect("stdin");
+        if exited {
+            let _ = child.wait();
+        } else {
+            tree.assign(&child).expect("assign test run");
+        }
+        runtime.lock().active = Some(ActiveRun {
+            run_id: run_id.to_string(),
+            conversation_id: conversation_id.to_string(),
+            child,
+            stdin,
+            tree,
+            cancelled: Arc::new(AtomicBool::new(cancelled)),
+            control: Arc::new((Mutex::new(false), Condvar::new())),
+            run_dir: std::env::temp_dir().join(format!("droid-test-run-{run_id}")),
+            _broker: None,
+        });
+    }
+
+    fn clear_active_run(runtime: &PiRuntime) {
+        if let Some(mut active) = runtime.lock().active.take() {
+            active.tree.terminate();
+            let _ = active.child.kill();
+            let _ = active.child.wait();
+        }
+    }
+
+    #[test]
+    fn heartbeat_renews_live_owner_across_many_scaled_ttls_and_rejects_competing_run() {
+        let _guard = crate::process_tree::ASSIGN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = temp_root("lease-heartbeat");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let cua = Arc::new(CuaController::with_lease_ttl(
+            root.join("missing-cua-driver.exe"),
+            Duration::from_millis(60),
+        ));
+        let first = cua
+            .acquire_task_lease("run-live", "conv-live")
+            .expect("lease");
+        runtime.lock().cua = cua.clone();
+        attach_active_run(&runtime, "run-live", "conv-live", false, false);
+        let initial = cua.lease().expect("initial");
+
+        // Scaled equivalent of waiting through several >90s production lease
+        // windows while the model is thinking and no CUA action is dispatched.
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(15));
+            assert!(
+                heartbeat_cua_lease(&runtime.inner).is_none(),
+                "live owner should renew without releasing"
+            );
+        }
+        let held = cua.lease().expect("lease remains held");
+        assert_eq!(held.lease_id, first.seq);
+        assert_eq!(held.actions, 1);
+        assert_eq!(held.last_activity_ms, initial.last_activity_ms);
+        assert!(held.last_heartbeat_ms >= initial.last_heartbeat_ms);
+        assert!(held.expires_at_ms >= initial.expires_at_ms);
+
+        // A concurrent run still sees the lease as exclusive while the live
+        // owner is being renewed.
+        let busy = cua
+            .acquire_task_lease("run-other", "conv-other")
+            .expect_err("competing run must stay blocked");
+        assert!(busy.contains("busy"));
+
+        clear_active_run(&runtime);
+        let released = heartbeat_cua_lease(&runtime.inner).expect("abandoned cleanup");
+        assert_eq!(released.reason, "abandoned");
+        assert_eq!(released.expiry.run_id, "run-live");
+        assert!(released.expiry.seq > first.seq);
+        assert!(cua.lease().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn heartbeat_releases_cancelled_crashed_and_wrong_owner_leases_immediately() {
+        let _guard = crate::process_tree::ASSIGN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = temp_root("lease-cleanup");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let cua = Arc::new(CuaController::with_lease_ttl(
+            root.join("missing-cua-driver.exe"),
+            Duration::from_secs(90),
+        ));
+        runtime.lock().cua = cua.clone();
+
+        cua.acquire_task_lease("run-cancel", "conv-cancel")
+            .expect("lease");
+        attach_active_run(&runtime, "run-cancel", "conv-cancel", true, false);
+        let cancelled = heartbeat_cua_lease(&runtime.inner).expect("cancelled cleanup");
+        assert_eq!(cancelled.reason, "cancelled");
+        assert!(!cancelled.expired);
+        assert!(cua.lease().is_none());
+        clear_active_run(&runtime);
+
+        cua.acquire_task_lease("run-crash", "conv-crash")
+            .expect("lease");
+        attach_active_run(&runtime, "run-crash", "conv-crash", false, true);
+        let crashed = heartbeat_cua_lease(&runtime.inner).expect("crashed cleanup");
+        assert_eq!(crashed.reason, "crashed");
+        assert!(!crashed.expired);
+        assert!(cua.lease().is_none());
+        clear_active_run(&runtime);
+
+        cua.acquire_task_lease("run-old", "conv-old")
+            .expect("lease");
+        attach_active_run(&runtime, "run-new", "conv-new", false, false);
+        let mismatch = heartbeat_cua_lease(&runtime.inner).expect("wrong owner cleanup");
+        assert_eq!(mismatch.reason, "owner_mismatch");
+        assert_eq!(mismatch.expiry.run_id, "run-old");
+        assert!(cua.lease().is_none());
+        clear_active_run(&runtime);
+
+        // Take Control still revokes immediately and no later heartbeat can
+        // recreate or renew the lease.
+        cua.acquire_task_lease("run-take", "conv-take")
+            .expect("lease");
+        let took = runtime.cua_take_control();
+        assert_eq!(took.get("suspended").and_then(Value::as_bool), Some(true));
+        assert!(cua.lease().is_none());
+        assert!(heartbeat_cua_lease(&runtime.inner).is_none());
+        let resumed = runtime.cua_resume();
+        assert_eq!(resumed.get("suspended").and_then(Value::as_bool), Some(false));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
