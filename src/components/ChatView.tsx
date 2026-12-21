@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, ReactNode } from "react";
 import { Composer } from "./Composer";
 import { Dash } from "./Dash";
@@ -67,6 +67,14 @@ function EmptyChat({
   );
 }
 
+function scrollListToBottom(list: HTMLElement | null): void {
+  if (list === null) {
+    return;
+  }
+  const bottom = Math.max(0, list.scrollHeight - list.clientHeight);
+  list.scrollTop = bottom;
+}
+
 function isGroupedWithPrevious(messages: ChatMessage[], index: number): boolean {
   if (index === 0) {
     return false;
@@ -106,16 +114,13 @@ export function ChatView({
   const contentLength =
     conversation?.messages.reduce((total, message) => total + message.text.length, 0) ?? 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     followingRef.current = true;
     setShowJump(false);
-    const list = listRef.current;
-    if (list !== null) {
-      list.scrollTop = list.scrollHeight;
-    }
+    scrollListToBottom(listRef.current);
   }, [selectedConversationId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const inner = innerRef.current;
     if (inner === null || typeof ResizeObserver === "undefined") {
       return undefined;
@@ -126,7 +131,7 @@ export function ChatView({
         return;
       }
       if (followingRef.current) {
-        list.scrollTop = list.scrollHeight;
+        scrollListToBottom(list);
         setShowJump(false);
       } else {
         setShowJump(list.scrollHeight - list.scrollTop - list.clientHeight > 160);
@@ -136,13 +141,13 @@ export function ChatView({
     return () => observer.disconnect();
   }, [selectedConversationId, conversationState]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const list = listRef.current;
     if (list === null) {
       return;
     }
     if (followingRef.current) {
-      list.scrollTop = list.scrollHeight;
+      scrollListToBottom(list);
       setShowJump(false);
     } else {
       setShowJump(list.scrollHeight - list.scrollTop - list.clientHeight > 160);
@@ -160,10 +165,7 @@ export function ChatView({
   };
 
   const scrollToLatest = (): void => {
-    const list = listRef.current;
-    if (list !== null) {
-      list.scrollTop = list.scrollHeight;
-    }
+    scrollListToBottom(listRef.current);
     followingRef.current = true;
     setShowJump(false);
   };

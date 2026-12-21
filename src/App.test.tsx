@@ -585,7 +585,7 @@ describe("Droid desktop interface", () => {
         status: "streaming",
       });
     });
-    await waitFor(() => expect(list.scrollTop).toBe(400));
+    expect(list.scrollTop).toBe(300);
 
     list.scrollTop = 0;
     fireEvent.scroll(list);
@@ -606,7 +606,7 @@ describe("Droid desktop interface", () => {
     expect(screen.getByRole("button", { name: "Scroll to latest" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Scroll to latest" }));
-    expect(list.scrollTop).toBe(600);
+    expect(list.scrollTop).toBe(500);
     expect(screen.queryByRole("button", { name: "Scroll to latest" })).not.toBeInTheDocument();
     await act(async () => pending.resolve());
   });

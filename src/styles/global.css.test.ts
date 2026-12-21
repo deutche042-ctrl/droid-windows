@@ -26,6 +26,17 @@ describe("global stylesheet accessibility regressions", () => {
     expect(rule).not.toMatch(/11px/);
   });
 
+  it("anchors the message list programmatically without browser scroll anchoring", () => {
+    const rule = /\.message-list\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/overflow-y:\s*auto/);
+    expect(rule).toMatch(/overflow-anchor:\s*none/);
+  });
+
+  it("keeps compact message rows from pulling upward with a negative margin", () => {
+    const rule = /\.message--compact\s*\{([^}]*)\}/s.exec(css)?.[1] ?? "";
+    expect(rule).not.toMatch(/margin-top:\s*-/);
+  });
+
   it("restores a visible composer textarea outline in forced-colors mode", () => {
     const forced = css.slice(css.indexOf("@media (forced-colors: active)"));
     const rule = /\.composer__input:focus-visible\s*\{([^}]*)\}/s.exec(forced)?.[1] ?? "";

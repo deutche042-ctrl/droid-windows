@@ -1091,6 +1091,9 @@ a:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* Programmatic layout-time anchoring owns scroll position; browser scroll
+     anchoring can otherwise nudge content upward while a reply streams in. */
+  overflow-anchor: none;
   padding: 18px 20px 14px;
 }
 
@@ -1114,8 +1117,10 @@ a:focus-visible {
   justify-content: flex-start;
 }
 
+/* Grouped assistant messages keep the normal positive rhythm; never pull a
+   row upward (that caused a visible jump when the first reply appeared). */
 .message--compact {
-  margin-top: -10px;
+  margin-top: 0;
 }
 
 .message__avatar {
