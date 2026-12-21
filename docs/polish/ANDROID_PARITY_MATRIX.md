@@ -32,12 +32,12 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
 
 | Android behavior | Windows baseline | Status after polish | Notes |
 |---|---|---|---|
-| Per-conversation draft/attachments | Single shared Composer state | Gap fixed (Round 6) | Drafts keyed by conversation id; restored on switch; cleared on successful send. |
-| Stable multiline growth | Resize effect only | Gap fixed (Round 6) | Height recomputed from draft and viewport; capped; stable on switch. |
+| Per-conversation draft/attachments | Single shared Composer state | Gap fixed (Round 5) | Drafts keyed by conversation id; restored on switch; cleared on successful send. |
+| Stable multiline growth | Resize effect only | Gap fixed (Round 5) | Height recomputed from draft and viewport; capped; stable on switch. |
 | Enter send / Shift+Enter newline / Ctrl+K focus | Present | Parity | Verified in tests. |
-| Attachment chips/previews/removal/paste/drag-drop | Present but stale closure dropped earlier chips | Gap fixed (Round 6) | Functional state updates; paste/drop/picker merge without loss. |
-| Send/stop/retry/copy/error/stopped | Present, minimal hierarchy | Improved (Round 7) | Clearer streaming/stopped/error states, copy failure handling, retry affordances. |
-| First assistant message does not jump | Upward/positional jump from forced scroll + negative margin | Gap fixed (Round 5) | Animated scroll anchored while keeping polish transitions. |
+| Attachment chips/previews/removal/paste/drag-drop | Present but stale closure dropped earlier chips | Gap fixed (Round 5) | Functional state updates; paste/drop/picker merge without loss. |
+| Send/stop/retry/copy/error/stopped | Present, minimal hierarchy | Improved (Round 6) | Clearer streaming/stopped/error states, copy failure handling, retry affordances. |
+| First assistant message does not jump | Upward/positional jump from forced scroll + negative margin | Gap fixed (Round 4) | Animated scroll anchored while keeping polish transitions. |
 
 ## 4. Dash mascot (`Dash.kt`)
 
@@ -56,7 +56,7 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
 | `ic_logo.xml` (24dp monochrome mark) | `DashMark.tsx` inline path | Parity | Verified path geometry equal. |
 | `ic_launcher_foreground.xml` (108dp: antenna stroke `#E2E4FF` 2.54, tip `#F1E9FF` + highlight, body linear gradient `#CDD1FF`→`#B9BFFF`, radial highlight, eyes `#16151B` + white highlights) | Manual Pillow redraw approximating geometry | Gap fixed (Round 9) | Icon generator parses literal XML path/color data (no hand redraw); outputs multi-size PNG + ICO. |
 | `ic_launcher_background.xml` (108dp linear gradient `#6A70EE`→`#474CC4`, y 18→90) | Manual gradient fill | Gap fixed (Round 9) | Parsed from XML stops. |
-| Correct asset for sidebar/window/exe/taskbar/shortcut/Start Menu/installer | `tauri.conf.json` sizes 32/128/ico | Verified in Round 9 | NSIS uses bundled ICO; shortcut icon inherits exe icon. Visual size check documented. |
+| Correct asset for sidebar/window/exe/taskbar/shortcut/Start Menu/installer | `tauri.conf.json` sizes 32/128/ico | Verified by CI in Rounds 17–18 | Generator `--check`, bundle icon refs, installer SHA-256, installed exe metadata and Start Menu shortcut target/icon checks run on hosted Windows; visual size check remains manual. |
 | Visible theme tint | Sidebar uses `currentColor` mark | Parity | `DashMark` tinted by CSS `color`. |
 
 ## 6. Desktop control / CUA (`Runner.kt`, `AgentService.kt`, `BridgeClient.kt` — conceptual reference only)
@@ -64,13 +64,13 @@ Status values: **Parity**, **Improved**, **Gap fixed**, **Gap**, **Blocked** (ma
 | Requirement | Windows baseline | Status after polish | Notes |
 |---|---|---|---|
 | Persistent driver/session for whole computer task | Spawned and killed per call | Gap fixed (Round 10) | Persistent Rust-owned MCP stdio process, lazy start, restart-on-death, owned Job Object tree. |
-| Task-scoped exclusive lease | Global suspend bool + call mutex | Gap fixed (Rounds 10–12) | Lease has id/runId/conversationId/createdAt/lastActivity/expiry; second owner refused structurally. |
+| Task-scoped exclusive lease | Global suspend bool + call mutex | Gap fixed (Rounds 10–12, 19–20) | Lease has id/runId/conversationId/createdAt/lastActivity/expiry; second owner refused structurally; 90 s idle TTL renews on same-owner action and a 1 s background watcher emits terminal expiry. |
 | Serialized actions | `call_lock` mutex | Parity/Improved | Single worker thread per session guarantees request ordering. |
 | Whole-task edge glow | Per-tool-call emit | Gap fixed (Round 11) | `control-state` tracks `runId`/`conversationId`/`leaseId`; frontend filters stale/delayed events. |
-| Glow stops on completion/failure/cancel/crash/lease release | Only per-call false | Gap fixed (Rounds 11–12) | Lease release / run end / take control / timeout emit terminal state. |
+| Glow stops on completion/failure/cancel/crash/lease release | Only per-call false | Gap fixed (Rounds 11–12, 19–20) | Lease release / run end / take control / timeout / idle expiry emit terminal state; background sweeper clears glow while idle. |
 | Take Control revokes lease, aborts work, blocks queue, visible state | Suspend bool only | Gap fixed (Round 12) | Cancels active run, denies pending approvals, terminates driver tree, blocks queued calls, emits suspended state. |
 | No silent resume | Resume command clears flag only | Parity/Improved | Resume explicit; user-visible Take Control state; no auto-resume. |
-| Timeouts/instrumentation/cleanup | Partial | Improved (Round 13) | Per-call, read, startup and lease TTLs; structured error stages; process-tree cleanup. |
+| Timeouts/instrumentation/cleanup | Partial | Improved (Rounds 13, 19–20) | Per-call, read, startup and lease TTLs; structured error stages; process-tree cleanup; status exposes lease expiry countdown. |
 | Agent cursor real overlay visibility | Assumed per-call | **Blocked** | Requires interactive desktop preflight; never faked with CSS. |
 | No global physical input disabling | Compliant | Parity | Not changed. |
 | Pi never gets executable/pipe/manifest | Compliant (broker allowlist) | Parity | Preserved; no new Pi capability. |

@@ -17,17 +17,17 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 - Confirmed source strings are clean UTF-8 (earlier mojibake was PowerShell console output only).
 - No source changes in this round (audit only; does not count toward the 20 implementation rounds).
 
-## Planned implementation rounds
+## Round map
 
 | Round | Theme | Ledger IDs |
 |---|---|---|
 | 1 | Session model/store/IPC: rename, pin, archive, delete, session cleanup, manual rename flag | S-01, S-02, S-05, S-09 |
 | 2 | Sidebar: row menu (right-click, hover/focus three-dot), inline rename, archived section, confirmation, keyboard, title sync, search | S-03, S-04, S-06, S-07, S-08, S-10, A-01, A-02 |
-| 3 | Session regression coverage: Rust store tests, frontend hostService/controller/Sidebar tests, hosted CI | S-01..S-09 |
+| 3 | Session regression coverage: Rust store tests, frontend hostService/controller/Sidebar tests, hosted CI; fmt/clippy fixes | S-01..S-09 |
 | 4 | Chat scroll/layout audit and fix: eliminate first-assistant-message upward jump while keeping animation | C-01 |
 | 5 | Composer per-conversation drafts, stale-closure attachment fix, stable textarea sizing, responsive | C-02, C-03, C-04 |
-| 6 | Message hierarchy: streaming/stopped/error/copy/retry/attachments polish + tests | C-05, C-06, C-07 |
-| 7 | (renumbered) Chat polish validation and fixes from CI | C-01..C-06 |
+| 6 | Message hierarchy: streaming/stopped/error/copy/retry/attachments polish + tests | C-05, C-06 |
+| 7 | Hosted CI stabilization and dependency-audit speedup | P-01 |
 | 8 | Dash: Android-informed visuals + full state mapping (idle/thinking/reading/working/typing/waiting/needs you/error/takeover/completed) | D-01, D-02, D-03 |
 | 9 | Brand: XML-driven icon pipeline (literal Android vectors), icon outputs/config verification | B-01, B-02 |
 | 10 | CUA persistent MCP session runtime + owned process tree + session recovery | U-01, U-07 |
@@ -35,12 +35,12 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
 | 12 | Take Control: cancel active run, revoke lease, deny approvals, block queue, visible state; no silent resume | U-05 |
 | 13 | CUA timeouts, instrumentation, structured errors, cleanup/crash recovery tests | U-06, U-08, U-09 |
 | 14 | Frontend accessibility/responsive pass (keyboard, focus, ARIA, compact widths, reduced motion) | A-01, A-02, A-03 |
-| 15 | Regression consolidation: add missing unit/integration tests across sessions/chat/dash/CUA/glow | all |
-| 16 | Error copy/UX consistency and edge-case hardening (offline, missing driver, read-only store) | A-03, U-08 |
-| 17 | Hosted CI stabilization: fix failures, inspect artifacts, update evidence | P-01 |
-| 18 | Installer/branding artifact verification (NSIS icon/shortcuts/version) and SHA-256 capture | B-02, P-01 |
-| 19 | Documentation reconciliation: parity matrix + ledger status, remaining defects/manual acceptance | all |
-| 20 | Final audit/report, CodeRabbit triage, clear Beta-ready verdict | all |
+| 15 | Regression consolidation: CUA status and App control-state tests | U-02..U-06 |
+| 16 | Desktop-control failure surfacing and diagnostics UX | A-03, U-08 |
+| 17 | Brand generator parses Android dimension units; `--check` pipeline stabilized | B-01 |
+| 18 | Hosted CI brand asset, installer metadata/checksum and Start Menu shortcut verification | B-02, P-01 |
+| 19 | CUA lease idle TTL, expiry events and diagnostics | U-02, U-06 |
+| 20 | Background idle-lease sweeper for whole-task glow | U-02, U-06 |
 
 ---
 
@@ -217,6 +217,58 @@ Android reference: read-only clone at `%TEMP%\droid-android11-ref` @ `345d42c`.
   new states, including App-level failed Take Control.
 - **Files:** `src/App.tsx`, `src/App.control.test.tsx`, `src/components/SettingsModal.tsx`,
   `src/components/SettingsModal.test.tsx`, `src/styles/global.css`.
-- **Coverage:** Vitest coverage added in the same commit; validated by the successor hosted CI run after
-  push (see Round 17).
+- **Coverage:** Vitest coverage added in the same commit; validated on hosted CI run
+  `50730037203` (https://github.com/deutche042-ctrl/droid-windows/actions/runs/50730037203).
 - **Unverified:** live visual appearance of alerts/diagnostics at all zoom/responsive widths is manual.
+
+### Round 17 — Brand generator parses Android dimension units (`60637a1`)
+
+- **Implemented:** added `parse_dimension(value, default)` to `scripts/generate-brand-icons.py`, stripping
+  Android `dip`/`dp`/`px`/`sp` suffixes before numeric parsing for width/height/viewports/strokeWidth; fixed
+  `--check` so the literal Android XML brand pipeline passes in CI.
+- **Files:** `scripts/generate-brand-icons.py`.
+- **Coverage:** hosted workflow runs the generator `--check`; validated on hosted CI run
+  `50730037203` (https://github.com/deutche042-ctrl/droid-windows/actions/runs/50730037203).
+- **Unverified:** installed icon rendering at Windows shell scale factors remains manual visual acceptance.
+
+### Round 18 — Hosted CI brand asset and installer verification (`287308d`, with `0c851b8`)
+
+- **Implemented:** `.github/workflows/ci.yml` verifies required brand assets/non-empty files, runs the
+  generator `--check`, validates `tauri.conf.json` bundle icon references, verifies `SHA256SUMS.txt`
+  against the built installer hash, checks installed exe `ProductName`/`FileVersion`, and checks the
+  Droid Start Menu shortcut target/icon after NSIS install.
+- **Files:** `.github/workflows/ci.yml`.
+- **Coverage:** every validation runs on GitHub-hosted `windows-2025` in the build job; validated on
+  hosted CI run `50730037203` (https://github.com/deutche042-ctrl/droid-windows/actions/runs/50730037203),
+  producing artifact `droid-windows-x64-nsis` with `Droid_0.1.0_x64-setup.exe` (43,657,742 bytes,
+  SHA-256 `88a3aa9a34b09bd3c9512b86fbb267989dacc066270e912161e021f4895a83a3`, matching bundled
+  `SHA256SUMS.txt`).
+- **Unverified:** UAC/elevation and target-hardware installer experience remain manual acceptance.
+
+### Round 19 — CUA lease idle TTL, expiry events and diagnostics (`d20ac67`)
+
+- **Implemented:** task-scoped lease now has a 90 s idle TTL (`DEFAULT_LEASE_IDLE_TTL`), monotonic
+  `lease_id`, `created_at_ms`, `last_activity_ms`, `expires_at_ms`; same-owner reacquire renews the deadline
+  without changing the lease id; `expire_idle_lease()` uses `call_lock.try_lock()` so in-flight actions are
+  not torn down, shuts down the task-scoped driver session and rotates the control sequence; broker, status
+  and read-turn paths emit `{active:false, suspended:false, expired:true, runId, conversationId, seq}`;
+  settings diagnostics show remaining expiry seconds; frontend reducer and settings fixtures cover expiry.
+- **Files:** `src-tauri/src/cua.rs`, `src-tauri/src/broker.rs`, `src-tauri/src/pi_runtime.rs`,
+  `src/lib/controlState.ts`, `src/lib/controlState.test.ts`, `src/lib/settings.ts`,
+  `src/lib/settings.test.ts`, `src/components/SettingsModal.tsx`.
+- **Coverage:** Rust tests `idle_lease_expires_releases_owner_and_rotates_sequence` and
+  `lease_renewal_refreshes_idle_deadline_without_changing_lease_id`; frontend control-state and settings
+  tests; validated by the final hosted CI run after push.
+- **Unverified:** real 90 s idle expiry against the live CUA driver in an interactive desktop session is
+  manual acceptance.
+
+### Round 20 — Background idle-lease sweeper for whole-task glow (`c62e591`)
+
+- **Implemented:** `PiRuntime::initialize` starts a named background watcher (1 s interval, `Weak`
+  reference so it exits with the runtime) that calls the shared `sweep_idle_cua_lease` helper. Expiry now
+  emits the terminal `control-state` event even when the agent is quiet and settings are closed; status
+  and read-turn paths use the same helper to avoid divergent expiry behavior.
+- **Files:** `src-tauri/src/pi_runtime.rs`.
+- **Coverage:** Rust regression `lease_sweeper_expires_idle_cua_lease_once` verifies single expiry, owner
+  details, monotonic sequence and lease clearing; validated by the final hosted CI run after push.
+- **Unverified:** visual clearing of the window edge glow on an installed interactive desktop is manual.

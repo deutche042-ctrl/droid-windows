@@ -35,12 +35,12 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 
 | ID | Severity | Finding | Evidence (baseline) | Disposition |
 |----|----------|---------|---------------------|-------------|
-| C-01 | **High** | First assistant message can jump upward/positionally because scroll effects force `scrollTop = scrollHeight` on conversation/content/messageCount changes plus ResizeObserver, while `.message--compact` applies negative top margin. | `src/components/ChatView.tsx` scroll effects; `src/styles/global.css` `.message--compact { margin-top: -10px }`. | Fixed in Round 5 |
-| C-02 | **High** | Draft and attachments are single component state shared across conversations; switching chats leaks draft/attachments into another conversation. | `src/components/ChatView.tsx` holds `draft`/`attachments` inside `Composer`; no per-conversation keying. | Fixed in Round 6 |
-| C-03 | **High** | `addFiles` uses a stale `attachments` closure, so dropping/pasting/picking multiple batches can drop earlier chips. | `src/components/Composer.tsx::addFiles`. | Fixed in Round 6 |
-| C-04 | **Medium** | Composer textarea auto-resize is not stable across conversation switches/window resizes and can collapse mid-stream. | `Composer.tsx` resize effect. | Fixed in Round 6 |
-| C-05 | **Medium** | Send/stop/retry affordances and streaming indicator can be ambiguous; stopped/error/attachments states need clearer hierarchy. | `ChatView.tsx`, `MessageItem.tsx`. | Fixed in Round 7 |
-| C-06 | **Medium** | Copy failure/error state and retryable message detection are minimal. | `MessageItem.tsx`, `useChatController.ts` `retryableMessageIds`. | Fixed in Round 7 |
+| C-01 | **High** | First assistant message can jump upward/positionally because scroll effects force `scrollTop = scrollHeight` on conversation/content/messageCount changes plus ResizeObserver, while `.message--compact` applies negative top margin. | `src/components/ChatView.tsx` scroll effects; `src/styles/global.css` `.message--compact { margin-top: -10px }`. | Fixed in Round 4 (`b7a34f6`) |
+| C-02 | **High** | Draft and attachments are single component state shared across conversations; switching chats leaks draft/attachments into another conversation. | `src/components/ChatView.tsx` holds `draft`/`attachments` inside `Composer`; no per-conversation keying. | Fixed in Round 5 (`cdcfb7b`) |
+| C-03 | **High** | `addFiles` uses a stale `attachments` closure, so dropping/pasting/picking multiple batches can drop earlier chips. | `src/components/Composer.tsx::addFiles`. | Fixed in Round 5 (`cdcfb7b`) |
+| C-04 | **Medium** | Composer textarea auto-resize is not stable across conversation switches/window resizes and can collapse mid-stream. | `Composer.tsx` resize effect. | Fixed in Round 5 (`cdcfb7b`) |
+| C-05 | **Medium** | Send/stop/retry affordances and streaming indicator can be ambiguous; stopped/error/attachments states need clearer hierarchy. | `ChatView.tsx`, `MessageItem.tsx`. | Fixed in Round 6 (`1338d89`) |
+| C-06 | **Medium** | Copy failure/error state and retryable message detection are minimal. | `MessageItem.tsx`, `useChatController.ts` `retryableMessageIds`. | Fixed in Round 6 (`1338d89`) |
 | C-07 | Verified | Enter sends, Shift+Enter inserts newline, Ctrl+K focuses composer, paste/drag-drop wired, stop cancels run. | `Composer.tsx`, `useChatController.ts`. | Keep; add regression tests |
 | C-08 | Verified | User/assistant strings are valid UTF-8; earlier mojibake was a PowerShell console rendering artifact. | `read`/`rg` on source files. | Note in round log |
 
@@ -58,7 +58,7 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 | ID | Severity | Finding | Evidence (baseline) | Disposition |
 |----|----------|---------|---------------------|-------------|
 | B-01 | **High** | Icon pipeline (`scripts/generate-brand-icons.py`) manually re-draws coordinates with Pillow instead of parsing the authoritative Android XML vectors. Drift risk for gradients/alpha/proportions. | `scripts/generate-brand-icons.py`; Android `ic_logo.xml`, `ic_launcher_foreground.xml`, `ic_launcher_background.xml`. | Fixed in Round 9 |
-| B-02 | **Medium** | Need to verify ICO/PNG sizes, sidebar/window/taskbar/shortcut/installer icon mapping and visible theme tint. | `src-tauri/tauri.conf.json`, `src-tauri/icons/`, `public/droid-icon.*`. | Verified in CI/artifact review in Round 9; visual check noted |
+| B-02 | **Medium** | Need to verify ICO/PNG sizes, sidebar/window/taskbar/shortcut/installer icon mapping and visible theme tint. | `src-tauri/tauri.conf.json`, `src-tauri/icons/`, `public/droid-icon.*`. | Automated checks added in Rounds 17–18 (generator `--check`, bundle icon config, installed shortcut target/icon); visual shell check remains manual |
 | B-03 | Verified | Animated Dash is canvas-rendered and is not replaced by a static PNG. | `Dash.tsx`. | Keep |
 
 ## 5. CUA runtime lifecycle, lease, control-state, edge glow
@@ -66,11 +66,11 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 | ID | Severity | Finding | Evidence (baseline) | Disposition |
 |----|----------|---------|---------------------|-------------|
 | U-01 | **Critical** | Every tool call spawns a new `cua-driver mcp --legacy-mcp` process, performs handshake, runs one call, then kills the process tree. This can destroy driver session/overlay state between calls and adds seconds of latency per action. | `cua.rs::CuaController::call_tool`, `run_mcp_call`. | Fixed in Round 10 (persistent owned MCP session with lifecycle + restart) |
-| U-02 | **Critical** | No task-scoped exclusive lease: no owner run/conversation/runId tracking, no per-action/overall TTL, no overlap guard, no cleanup on cancel/crash. | `cua.rs` has only a `call_lock` mutex and global `suspended` bool. | Fixed in Rounds 10–12 |
+| U-02 | **Critical** | No task-scoped exclusive lease: no owner run/conversation/runId tracking, no per-action/overall TTL, no overlap guard, no cleanup on cancel/crash. | `cua.rs` has only a `call_lock` mutex and global `suspended` bool. | Fixed in Rounds 10–12; idle TTL and background expiry added in Rounds 19–20 |
 | U-03 | **High** | `control-state` emits `active:true` and `active:false` around each call, producing per-call glow instead of whole desktop task. | `broker.rs::execute_desktop_control`. | Fixed in Round 11 |
 | U-04 | **High** | Frontend ignores `runId`, `conversationId`, ordering and stale/delayed events; a late `active:false` from an earlier call clears glow during an active later call. | `App.tsx` listener lines 119–126; `layoutClass` lines 262–268. | Fixed in Round 11 |
 | U-05 | **High** | Take Control only sets `suspended` and kills the current process; it does not cancel the active Pi run, deny pending approvals, or block queued actions with structured state. | `pi_runtime.rs::cua_take_control`; `cua.rs::take_control`. | Fixed in Round 12 |
-| U-06 | **High** | Hangs/timeouts are partly instrumented but not end-to-end: no driver readiness handshake budget split, no per-action vs lease timeout distinction, limited diagnostics for dispatch/response/verification/cleanup. | `cua.rs::wait_for_response` (20s init, 90s call), broker HTTP timeout 240000ms. | Fixed in Round 13 |
+| U-06 | **High** | Hangs/timeouts are partly instrumented but not end-to-end: no driver readiness handshake budget split, no per-action vs lease timeout distinction, limited diagnostics for dispatch/response/verification/cleanup. | `cua.rs::wait_for_response` (20s init, 90s call), broker HTTP timeout 240000ms. | Fixed in Rounds 13, 19–20 (idle TTL, expiry diagnostics, background sweeper) |
 | U-07 | **High** | Agent cursor / overlay lifecycle is not tracked: it is assumed to come from the per-call process, so killing the process each call guarantees overlay teardown each call. | `cua.rs` process termination per call. | Fixed architecturally by Round 10; real overlay visibility is **Blocked** (manual interactive acceptance) |
 | U-08 | **Medium** | Errors are generic strings ("Could not start the CUA driver.", "Timed out…") without stage/action metadata or explicit refusal reasons. | `cua.rs`, `broker.rs`. | Fixed in Round 13 |
 | U-09 | **Medium** | No automatic background→foreground switching exists (good), but policy claims should be locked with tests. | `broker.rs::desktop_control_policy`. | Keep; extend tests |
@@ -96,5 +96,7 @@ the owner's PC. All executable validation is on GitHub-hosted `windows-2025` Act
 - Low: S-10, A-03 (2)
 - Blocked: U-10, P-02 (2)
 
-All non-blocked findings above are scheduled into Rounds 1–13; Rounds 14–20 cover regression consolidation, accessibility/
-responsive verification, docs/CI evidence, installer artifact verification and final acceptance report.
+All non-blocked findings above were implemented across Rounds 1–20: Rounds 1–13 cover the baseline findings,
+Rounds 14–16 accessibility/regression/failure-surfacing polish, Rounds 17–18 brand and installer CI verification,
+and Rounds 19–20 CUA idle-lease expiry and background sweeper reliability. Blocked items (U-07 overlay visibility,
+U-10 interactive CUA, P-02 hardware/WebView2/provider/UAC acceptance) remain explicitly unverified.

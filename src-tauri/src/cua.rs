@@ -1179,7 +1179,9 @@ mod tests {
         assert_eq!(info.actions, 1);
         assert!(info.expires_at_ms > info.last_activity_ms);
         assert!(controller.status()["lease"]["leaseId"].as_u64().is_some());
-        assert!(controller.status()["lease"]["expiresInMs"].as_u64().is_some());
+        assert!(controller.status()["lease"]["expiresInMs"]
+            .as_u64()
+            .is_some());
 
         std::thread::sleep(Duration::from_millis(70));
         let expired = controller.expire_idle_lease().expect("expired");
