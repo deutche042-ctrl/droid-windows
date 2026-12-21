@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { CheckIcon, CloseIcon, RetryIcon } from "./Icons";
 import { formatIpcError } from "../lib/ipc";
+import { DEFAULT_SETTINGS, getSettings } from "../lib/settings";
 import {
   PROVIDER_APIS,
   THINKING_LEVELS,
@@ -19,9 +20,6 @@ interface ProviderSetupProps {
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
-
 const DEFAULT_PROVIDER: ProviderConfig = {
   name: "",
   baseUrl: "",
@@ -32,8 +30,25 @@ const DEFAULT_PROVIDER: ProviderConfig = {
   reasoning: true,
   thinkingLevels: [...THINKING_LEVELS],
   thinkingLevel: "off",
+  thinkingFormat: "auto",
   models: [],
 };
+
+const THINKING_FORMATS = [
+  { value: "auto", label: "Auto (detect from endpoint)" },
+  { value: "openai", label: "OpenAI reasoning_effort" },
+  { value: "openrouter", label: "OpenRouter reasoning.effort" },
+  { value: "deepseek", label: "DeepSeek thinking/reasoning_effort" },
+  { value: "together", label: "Together reasoning.enabled" },
+  { value: "zai", label: "Z.AI thinking.type" },
+  { value: "qwen", label: "Qwen enable_thinking" },
+  { value: "qwen-chat-template", label: "Qwen chat_template_kwargs" },
+  { value: "chat-template", label: "Custom chat_template_kwargs" },
+  { value: "string-thinking", label: "String thinking field" },
+];
+
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 function configFromFields(
   name: string,
@@ -45,6 +60,7 @@ function configFromFields(
   reasoning: boolean,
   thinkingLevels: string[],
   thinkingLevel: string,
+  thinkingFormat: string,
   models: ProviderModel[],
 ): ProviderConfig {
   return {
@@ -57,8 +73,14 @@ function configFromFields(
     reasoning,
     thinkingLevels,
     thinkingLevel,
+    thinkingFormat: thinkingFormat === "auto" ? null : thinkingFormat,
     models,
   };
+}
+
+function imageSupportFor(viewModel: ProviderModel | undefined): boolean {
+  // Unknown/missing metadata must stay text-only until the user confirms vision.
+  return viewModel?.image === true;
 }
 
 export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupProps) {
@@ -74,9 +96,11 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
   const [contextWindow, setContextWindow] = useState(DEFAULT_PROVIDER.contextWindow);
   const [maxTokens, setMaxTokens] = useState(DEFAULT_PROVIDER.maxTokens);
   const [reasoning, setReasoning] = useState(DEFAULT_PROVIDER.reasoning);
-  const [thinkingLevels, setThinkingLevels] = useState<string[]>(DEFAULT_PROVIDER.thinkingLevels);
+  const [thinkingLevels, setThinkingLevels] = useState<string[]>(DEFAULT_PROVIDER.thinkingLevels ?? [...THINKING_LEVELS]);
   const [thinkingLevel, setThinkingLevel] = useState(DEFAULT_PROVIDER.thinkingLevel);
-  const [models, setModels] = useState<ProviderModel[]>(DEFAULT_PROVIDER.models);
+  const [thinkingFormat, setThinkingFormat] = useState("auto");
+  const [imageInput, setImageInput] = useState(false);
+  const [models, setModels] = useState<ProviderModel[]>(DEFAULT_PROVIDER.models ?? []);
   const [apiKey, setApiKey] = useState("");
   const [hasApiKey, setHasApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -94,22 +118,32 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
     setLoading(true);
     setError(null);
     setNotice(null);
-    Promise.all([getRuntimeStatus(), getProvider()])
-      .then(([status, view]) => {
+    Promise.all([
+      getRuntimeStatus(),
+      getProvider(),
+      getSettings().catch(() => DEFAULT_SETTINGS),
+    ])
+      .then(([status, view, settings]) => {
         if (!active) {
           return;
         }
+        const loadedModels = view.models ?? [];
+        const savedModel = loadedModels.find((item) => item.id === view.model);
+        const loadedLevels = view.thinkingLevels && view.thinkingLevels.length > 0 ? view.thinkingLevels : [...THINKING_LEVELS];
         setRuntime(status);
         setName(view.name ?? "");
         setBaseUrl(view.baseUrl ?? "");
         setApi((PROVIDER_APIS as readonly string[]).includes(view.api) ? view.api : "openai-completions");
         setModel(view.model ?? "");
-        setContextWindow(view.contextWindow || DEFAULT_PROVIDER.contextWindow);
-        setMaxTokens(view.maxTokens || DEFAULT_PROVIDER.maxTokens);
+        setContextWindow(view.contextWindow || DEFAULT_PROVIDER.contextWindow || 128000);
+        setMaxTokens(view.maxTokens || DEFAULT_PROVIDER.maxTokens || 16384);
         setReasoning(view.reasoning ?? true);
-        setThinkingLevels(view.thinkingLevels && view.thinkingLevels.length > 0 ? view.thinkingLevels : [...THINKING_LEVELS]);
-        setThinkingLevel(view.thinkingLevel ?? "off");
-        setModels(view.models ?? []);
+        setThinkingLevels(loadedLevels);
+        const preferred = view.thinkingLevel ?? (view.model ? "off" : settings.defaultThinkingLevel);
+        setThinkingLevel(loadedLevels.includes(preferred) ? preferred : loadedLevels[0] ?? "off");
+        setThinkingFormat(view.thinkingFormat ?? "auto");
+        setImageInput(imageSupportFor(savedModel));
+        setModels(loadedModels);
         setHasApiKey(Boolean(view.hasApiKey));
         setApiKey("");
         setLoading(false);
@@ -150,8 +184,6 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
     const modal = modalRef.current;
     modal?.focus();
 
-    const getFocusable = (): HTMLElement[] =>
-      Array.from(modal?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? []);
     const handleKey = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         onCloseRef.current();
@@ -160,7 +192,7 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
       if (event.key !== "Tab") {
         return;
       }
-      const items = getFocusable();
+      const items = Array.from(modal?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? []);
       const firstItem = items[0];
       const lastItem = items[items.length - 1];
       const active = document.activeElement;
@@ -210,6 +242,16 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
   }
 
   const selectedModelId = model.trim();
+  const updatedModel: ProviderModel = {
+    id: selectedModelId || "pending",
+    name: selectedModelId || "pending",
+    contextWindow,
+    maxTokens,
+    reasoning,
+    thinkingLevels: [...thinkingLevels],
+    image: imageInput,
+  };
+  const existingSelected = models.find((item) => item.id.trim() === selectedModelId);
   const effectiveModels = models.map((item) =>
     item.id.trim() === selectedModelId
       ? {
@@ -218,9 +260,13 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
           maxTokens,
           reasoning,
           thinkingLevels: [...thinkingLevels],
+          image: imageInput,
         }
       : item,
   );
+  if (selectedModelId.length > 0 && existingSelected === undefined) {
+    effectiveModels.unshift({ ...updatedModel, id: selectedModelId, name: selectedModelId });
+  }
   const currentConfig = (): ProviderConfig =>
     configFromFields(
       name,
@@ -232,9 +278,47 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
       reasoning,
       thinkingLevels,
       thinkingLevel,
+      thinkingFormat,
       effectiveModels,
     );
   const pendingKey = apiKey.trim().length > 0 ? apiKey.trim() : null;
+
+  const toggleThinkingLevel = (level: string): void => {
+    setThinkingLevels((current) => {
+      if (current.includes(level)) {
+        if (current.length <= 1) {
+          return current;
+        }
+        const next = current.filter((item) => item !== level);
+        if (thinkingLevel === level) {
+          setThinkingLevel(next[0] ?? "off");
+        }
+        return next;
+      }
+      return THINKING_LEVELS.filter((item) => item === level || current.includes(item));
+    });
+  };
+
+  const applyDiscoveredModel = (id: string, source: ProviderModel[] = models): void => {
+    setModel(id);
+    const found = source.find((item) => item.id === id);
+    if (found?.contextWindow !== undefined && found.contextWindow > 0) {
+      setContextWindow(found.contextWindow);
+    }
+    if (found?.maxTokens !== undefined && found.maxTokens > 0) {
+      setMaxTokens(found.maxTokens);
+    }
+    if (found?.reasoning !== undefined && found.reasoning !== null) {
+      setReasoning(found.reasoning);
+    }
+    if (found?.thinkingLevels !== undefined && found.thinkingLevels.length > 0) {
+      setThinkingLevels(found.thinkingLevels);
+      if (!found.thinkingLevels.includes(thinkingLevel)) {
+        setThinkingLevel(found.thinkingLevels[0] ?? "off");
+      }
+    }
+    setImageInput(found?.image === true);
+  };
 
   const handleFetchModels = async (): Promise<void> => {
     setBusy(true);
@@ -244,7 +328,7 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
       const discovered = await fetchProviderModels(baseUrl.trim(), pendingKey);
       setModels(discovered);
       if (model.trim().length === 0 && discovered[0] !== undefined) {
-        setModel(discovered[0].id);
+        applyDiscoveredModel(discovered[0].id, discovered);
       }
       setNotice(`Found ${discovered.length} model${discovered.length === 1 ? "" : "s"}.`);
     } catch (fetchError) {
@@ -389,7 +473,7 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
                 spellCheck={false}
               />
               <span className="provider-field__hint">
-                {hasApiKey ? "A key is stored in Windows DPAPI storage." : "The key is sent only to your configured provider."}
+                {hasApiKey ? "A key is stored in Windows DPAPI storage, bound to this provider origin." : "The key is sent only to your configured provider origin."}
               </span>
             </label>
 
@@ -449,10 +533,60 @@ export function ProviderSetup({ open, onClose, returnFocusRef }: ProviderSetupPr
               </label>
             </div>
 
+            <fieldset className="provider-field provider-field--fieldset">
+              <legend>Supported thinking levels for this model</legend>
+              <div className="thinking-chips" role="group" aria-label="Supported thinking levels">
+                {THINKING_LEVELS.map((level) => {
+                  const active = thinkingLevels.includes(level);
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      className={active ? "thinking-chip thinking-chip--selected" : "thinking-chip"}
+                      aria-pressed={active}
+                      onClick={() => toggleThinkingLevel(level)}
+                    >
+                      {level}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="provider-field__hint">
+                Only enabled levels are advertised to Pi for this model. Off maps to none; disabled levels are hidden.
+              </span>
+            </fieldset>
+
+            <label className="provider-field provider-field--checkbox provider-field--wide">
+              <input
+                type="checkbox"
+                aria-label="Image input supported"
+                checked={imageInput}
+                onChange={(event) => setImageInput(event.target.checked)}
+              />
+              <span>
+                Image input supported
+                <small>Off unless you confirm the selected model accepts images. Provider /models metadata usually does not expose vision support, so Droid never assumes it.</small>
+              </span>
+            </label>
+
+            <label className="provider-field">
+              <span>Thinking format (advanced)</span>
+              <select aria-label="Thinking format" value={thinkingFormat} onChange={(event) => setThinkingFormat(event.target.value)}>
+                {THINKING_FORMATS.map((format) => (
+                  <option key={format.value} value={format.value}>
+                    {format.label}
+                  </option>
+                ))}
+              </select>
+              <span className="provider-field__hint">
+                Used for custom OpenAI-compatible endpoints whose reasoning parameters differ from OpenAI. Auto lets Pi detect from the endpoint.
+              </span>
+            </label>
+
             {models.length > 0 && (
               <label className="provider-field">
                 <span>Discovered models</span>
-                <select aria-label="Discovered models" value={model} onChange={(event) => setModel(event.target.value)}>
+                <select aria-label="Discovered models" value={model} onChange={(event) => applyDiscoveredModel(event.target.value)}>
                   {models.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.id}

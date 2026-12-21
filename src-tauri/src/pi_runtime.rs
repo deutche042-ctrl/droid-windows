@@ -17,14 +17,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::broker::{self, ApprovalManager, BrokerHandle};
+use crate::cua::{CuaController, LeaseExpiry};
 use crate::logging;
 use crate::process_tree::ProcessTree;
 use crate::provider::{
     self, ProviderConfig, ProviderModel, ProviderRecord, ProviderStore, ProviderView,
 };
+use crate::settings::{AppSettings, SettingsStore};
 use crate::store::{
-    self, ChatMessage, Conversation, ConversationSummary, SendMessageInput, SendMessageResponse,
-    SessionStore, Store,
+    self, ChatAttachment, ChatMessage, Conversation, ConversationSummary, SendMessageInput,
+    SendMessageResponse, SessionStore, Store,
 };
 
 const MAX_MESSAGE_CHARS: usize = 200_000;
@@ -32,6 +35,9 @@ const MAX_ATTACHMENTS: usize = 10;
 const CANCEL_WAIT: Duration = Duration::from_secs(5);
 const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_LAST_MAX_CHARS: usize = 300;
+/// How often the background watcher checks whether the task-scoped desktop
+/// control lease has been idle past its TTL and should release the glow.
+const CUA_LEASE_SWEEP_INTERVAL: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +64,10 @@ pub struct RuntimePaths {
     provider_config: PathBuf,
     provider_secret: PathBuf,
     system_brief: PathBuf,
+    uploads_root: PathBuf,
+    settings_file: PathBuf,
+    broker_extension: PathBuf,
+    cua_driver: PathBuf,
 }
 
 impl RuntimePaths {
@@ -84,6 +94,14 @@ impl RuntimePaths {
             provider_config: droid.join("providers").join("provider.json"),
             provider_secret: droid.join("secrets").join("provider.bin"),
             system_brief: agent_root.join("droid").join("system.md"),
+            uploads_root: droid.join("data").join("uploads"),
+            settings_file: droid.join("data").join("settings.json"),
+            broker_extension: resources_root.join("adapter").join("droid-broker.ts"),
+            cua_driver: resources_root
+                .parent()
+                .unwrap_or(resources_root)
+                .join("cua-driver")
+                .join("cua-driver.exe"),
         }
     }
 
@@ -101,6 +119,7 @@ impl RuntimePaths {
             self.provider_secret
                 .parent()
                 .unwrap_or_else(|| Path::new(".")),
+            self.uploads_root.as_path(),
         ] {
             fs::create_dir_all(dir)
                 .map_err(|_| format!("Unable to create Droid data directory {}", dir.display()))?;
@@ -135,6 +154,7 @@ struct ActiveRun {
     cancelled: Arc<AtomicBool>,
     control: RunControl,
     run_dir: PathBuf,
+    _broker: Option<BrokerHandle>,
 }
 
 struct Inner {
@@ -145,6 +165,10 @@ struct Inner {
     provider_store: ProviderStore,
     provider: Option<ProviderRecord>,
     load_errors: Vec<String>,
+    settings_store: SettingsStore,
+    settings: Arc<Mutex<AppSettings>>,
+    approvals: Arc<ApprovalManager>,
+    cua: Arc<CuaController>,
     active: Option<ActiveRun>,
     app_handle: Option<AppHandle>,
 }
@@ -161,7 +185,9 @@ fn compute_status(
 ) -> RuntimeStatus {
     let node_available = paths.node_exe.is_file();
     let pi_available = paths.pi_cli.is_file();
-    let adapter_available = paths.adapter_js.is_file() && paths.provider_js.is_file();
+    let adapter_available = paths.adapter_js.is_file()
+        && paths.provider_js.is_file()
+        && paths.broker_extension.is_file();
     let provider_configured = provider
         .map(|record| {
             let origin_ok = !has_key
@@ -238,6 +264,147 @@ fn emit_payload(handle: &Option<AppHandle>, payload: Value) {
             logging::log_event("warn", "pi.event_emit_failed", &format!("error={error}"));
         }
     }
+}
+
+fn emit_control_state(handle: &Option<AppHandle>, payload: Value) {
+    if let Some(app) = handle {
+        let _ = app.emit("control-state", payload);
+    }
+}
+
+/// Expire the desktop-control lease if its idle deadline elapsed and emit the
+/// terminal `control-state` event once. Callers share this helper so status,
+/// turn streaming and the background watcher all report the same expiry.
+fn sweep_idle_cua_lease(inner: &Arc<Mutex<Inner>>) -> Option<crate::cua::LeaseExpiry> {
+    let (expired, handle) = {
+        let inner = inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        (inner.cua.expire_idle_lease(), inner.app_handle.clone())
+    };
+    if let Some(expired) = &expired {
+        emit_control_state(
+            &handle,
+            json!({
+                "active": false,
+                "suspended": false,
+                "expired": true,
+                "reason": "idle_timeout",
+                "runId": expired.run_id,
+                "conversationId": expired.conversation_id,
+                "seq": expired.seq,
+            }),
+        );
+    }
+    expired
+}
+
+/// Result of the runtime-owned lease heartbeat/cleanup pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LeaseRelease {
+    expiry: LeaseExpiry,
+    reason: &'static str,
+    expired: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveLeaseHealth {
+    Healthy,
+    Cancelled,
+    Exited,
+    Missing,
+    OwnerMismatch,
+}
+
+/// Runtime-owned heartbeat for the exclusive desktop-control lease.
+///
+/// A lease is renewed only when the active Pi run matches the lease owner,
+/// is not cancelled, and its adapter child is still running. That keeps the
+/// edge glow alive through long model thinking/streaming/waiting gaps without
+/// letting a cancelled, crashed, replaced, or abandoned run hold control.
+/// Anything that fails verification is released immediately so the UI gets a
+/// sequenced `active:false` event with an explicit reason.
+fn heartbeat_cua_lease(inner: &Arc<Mutex<Inner>>) -> Option<LeaseRelease> {
+    let (release, handle) = {
+        let mut inner = inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let lease = inner.cua.lease()?;
+        let health = match inner.active.as_mut() {
+            Some(active)
+                if active.run_id == lease.run_id
+                    && active.conversation_id == lease.conversation_id =>
+            {
+                if active.cancelled.load(Ordering::SeqCst) {
+                    ActiveLeaseHealth::Cancelled
+                } else {
+                    match active.child.try_wait() {
+                        Ok(None) => ActiveLeaseHealth::Healthy,
+                        Ok(Some(_)) | Err(_) => ActiveLeaseHealth::Exited,
+                    }
+                }
+            }
+            Some(_) => ActiveLeaseHealth::OwnerMismatch,
+            None => ActiveLeaseHealth::Missing,
+        };
+        if health == ActiveLeaseHealth::Healthy
+            && inner
+                .cua
+                .renew_task_lease(&lease.run_id, &lease.conversation_id)
+        {
+            return None;
+        }
+        let reason = match health {
+            ActiveLeaseHealth::Healthy => "lease_invalid",
+            ActiveLeaseHealth::Cancelled => "cancelled",
+            ActiveLeaseHealth::Exited => "crashed",
+            ActiveLeaseHealth::Missing => "abandoned",
+            ActiveLeaseHealth::OwnerMismatch => "owner_mismatch",
+        };
+        let seq = inner.cua.release_task_lease(&lease.run_id)?;
+        (
+            LeaseRelease {
+                expiry: LeaseExpiry {
+                    run_id: lease.run_id,
+                    conversation_id: lease.conversation_id,
+                    seq,
+                },
+                reason,
+                expired: false,
+            },
+            inner.app_handle.clone(),
+        )
+    };
+    emit_control_state(
+        &handle,
+        json!({
+            "active": false,
+            "suspended": false,
+            "expired": release.expired,
+            "reason": release.reason,
+            "runId": release.expiry.run_id,
+            "conversationId": release.expiry.conversation_id,
+            "seq": release.expiry.seq,
+        }),
+    );
+    Some(release)
+}
+
+/// Keep the edge-glow/task lease aligned with the live owning Pi run while the
+/// agent streams nothing and the settings panel is closed. The thread holds
+/// only a `Weak` reference and exits after the runtime is dropped.
+fn spawn_cua_lease_watcher(inner: Arc<Mutex<Inner>>) {
+    let weak = Arc::downgrade(&inner);
+    drop(inner);
+    let _ = thread::Builder::new()
+        .name("droid-cua-lease-watcher".to_string())
+        .spawn(move || loop {
+            thread::sleep(CUA_LEASE_SWEEP_INTERVAL);
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            let _ = heartbeat_cua_lease(&inner);
+        });
 }
 
 fn message_event(run_id: &str, conversation_id: &str, message: &ChatMessage) -> Value {
@@ -376,7 +543,9 @@ impl PiRuntime {
             .map(|dir| dir.join("pi-runtime"))
             .unwrap_or_else(|_| PathBuf::from("resources").join("pi-runtime"));
         let paths = RuntimePaths::new(&resource_root, &local_data_root());
-        Self::from_paths(paths, Some(app.handle().clone()))
+        let runtime = Self::from_paths(paths, Some(app.handle().clone()));
+        spawn_cua_lease_watcher(Arc::clone(&runtime.inner));
+        runtime
     }
 
     pub fn from_paths(paths: RuntimePaths, app_handle: Option<AppHandle>) -> Self {
@@ -420,6 +589,10 @@ impl PiRuntime {
         }
         let store = Store::load(paths.conversations_file.clone());
         let sessions = SessionStore::load(paths.sessions_file.clone());
+        let settings_store = SettingsStore::new(paths.settings_file.clone());
+        let settings = Arc::new(Mutex::new(settings_store.load()));
+        let approvals = Arc::new(ApprovalManager::new());
+        let cua = Arc::new(CuaController::new(paths.cua_driver.clone()));
         let mut inner = Inner {
             paths,
             status: RuntimeStatus {
@@ -436,6 +609,10 @@ impl PiRuntime {
             provider_store,
             provider,
             load_errors,
+            settings_store,
+            settings,
+            approvals,
+            cua,
             active: None,
             app_handle,
         };
@@ -471,6 +648,171 @@ impl PiRuntime {
         let mut inner = self.lock();
         let id = Store::new_conversation_id();
         inner.store.create(id)
+    }
+
+    pub fn rename_conversation(&self, id: &str, title: &str) -> Result<Conversation, String> {
+        self.lock().store.rename(id, title)
+    }
+
+    pub fn set_conversation_pinned(&self, id: &str, pinned: bool) -> Result<Conversation, String> {
+        self.lock().store.set_pinned(id, pinned)
+    }
+
+    pub fn set_conversation_archived(
+        &self,
+        id: &str,
+        archived: bool,
+    ) -> Result<Conversation, String> {
+        self.lock().store.set_archived(id, archived)
+    }
+
+    pub fn delete_conversation(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner
+            .active
+            .as_ref()
+            .map(|run| run.conversation_id == id)
+            .unwrap_or(false)
+        {
+            return Err("Stop the active response before deleting this conversation.".to_string());
+        }
+        if !inner.store.conversation_exists(id) {
+            return Err("Conversation was not found.".to_string());
+        }
+        inner.store.delete(id)?;
+        if let Err(error) = inner.sessions.remove(id) {
+            logging::log_event("error", "sessions.remove_failed", &error);
+        }
+        let uploads = inner.paths.uploads_root.join(id);
+        let workspace = inner.paths.workspace_root.join(id);
+        let _ = fs::remove_dir_all(&uploads);
+        let _ = fs::remove_dir_all(&workspace);
+        Ok(())
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.lock()
+            .settings
+            .lock()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+        let inner = self.lock();
+        inner.settings_store.save(&settings)?;
+        if let Ok(mut shared) = inner.settings.lock() {
+            *shared = settings.clone();
+        }
+        Ok(settings)
+    }
+
+    pub fn approval_respond(&self, id: &str, approved: bool) -> bool {
+        let approvals = self.lock().approvals.clone();
+        approvals.respond(id, approved)
+    }
+
+    pub fn expire_idle_cua_lease(&self) -> Option<LeaseExpiry> {
+        sweep_idle_cua_lease(&self.inner)
+    }
+
+    pub fn cua_status(&self) -> Value {
+        let _ = heartbeat_cua_lease(&self.inner);
+        let inner = self.lock();
+        let mut status = inner.cua.status();
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("available".to_string(), Value::Bool(inner.cua.available()));
+            obj.insert("suspended".to_string(), Value::Bool(inner.cua.suspended()));
+        }
+        status
+    }
+
+    pub fn cua_take_control(&self) -> Value {
+        let (seq, revoked, app, denied, active_info) = {
+            let mut inner = self.lock();
+            let revoked = inner.cua.lease();
+            let seq = inner.cua.take_control();
+            let denied = inner.approvals.deny_all();
+            let app = inner.app_handle.clone();
+            let active_info = inner.active.as_mut().map(|active| {
+                active.cancelled.store(true, Ordering::SeqCst);
+                let _ = active.stdin.write_all(b"{\"type\":\"cancel\"}\n");
+                let _ = active.stdin.flush();
+                (
+                    active.run_id.clone(),
+                    active.conversation_id.clone(),
+                    active.control.clone(),
+                )
+            });
+            (seq, revoked, app, denied, active_info)
+        };
+
+        // Take Control must never leave the agent running in the background
+        // while the user works. Wait for the cancelled run to confirm, then
+        // force-kill its process tree if it did not.
+        let mut cancel_confirmed: Option<bool> = None;
+        if let Some((run_id, _, control)) = &active_info {
+            let (done_lock, done_cvar) = &**control;
+            let guard = done_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (guard, _) = done_cvar
+                .wait_timeout_while(guard, CANCEL_WAIT, |done| !*done)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let confirmed = *guard;
+            drop(guard);
+            cancel_confirmed = Some(confirmed);
+            if !confirmed {
+                let mut inner = self.lock();
+                if let Some(active) = inner.active.as_mut() {
+                    if active.run_id == *run_id {
+                        active.tree.terminate();
+                        let _ = active.child.kill();
+                        let _ = active.child.wait();
+                    }
+                }
+            }
+        }
+
+        let cancelled_run_id = active_info
+            .as_ref()
+            .map(|(run_id, _, _)| run_id.clone())
+            .or_else(|| revoked.as_ref().map(|lease| lease.run_id.clone()));
+        let cancelled_conversation_id = active_info
+            .as_ref()
+            .map(|(_, conversation_id, _)| conversation_id.clone())
+            .or_else(|| revoked.as_ref().map(|lease| lease.conversation_id.clone()));
+        emit_control_state(
+            &app,
+            json!({
+                "active": false,
+                "suspended": true,
+                "runId": &cancelled_run_id,
+                "conversationId": &cancelled_conversation_id,
+                "seq": seq,
+            }),
+        );
+        json!({
+            "suspended": true,
+            "seq": seq,
+            "cancelledRunId": cancelled_run_id,
+            "cancelledConversationId": cancelled_conversation_id,
+            "cancelled": active_info.is_some(),
+            "cancelConfirmed": cancel_confirmed,
+            "deniedApprovals": denied,
+        })
+    }
+
+    pub fn cua_resume(&self) -> Value {
+        let inner = self.lock();
+        let seq = inner.cua.resume();
+        let app = inner.app_handle.clone();
+        drop(inner);
+        emit_control_state(
+            &app,
+            json!({"active": false, "suspended": false, "seq": seq}),
+        );
+        json!({"suspended": false, "seq": seq})
     }
 
     pub fn provider_view(&self) -> ProviderView {
@@ -704,6 +1046,12 @@ impl PiRuntime {
     }
 
     pub fn send_message(&self, input: SendMessageInput) -> Result<SendMessageResponse, String> {
+        if self.lock().cua.suspended() {
+            return Err(
+                "Desktop control is taken by the user. Choose Return control before sending another message."
+                    .to_string(),
+            );
+        }
         let text = input.text.trim().to_string();
         if text.is_empty() && input.attachments.is_empty() {
             return Err("Message is empty.".to_string());
@@ -758,6 +1106,70 @@ impl PiRuntime {
                 .to_string());
         }
         let session_id = inner.sessions.get_or_create(&input.conversation_id)?;
+        let workspace = inner
+            .paths
+            .workspace_root
+            .join(sanitize_dir_component(&input.conversation_id));
+        fs::create_dir_all(&workspace)
+            .map_err(|_| "Unable to create the chat workspace.".to_string())?;
+        let selected_image_support = config
+            .models
+            .iter()
+            .find(|model| model.id.trim() == config.model.trim())
+            .and_then(|model| model.image);
+        let include_attachment_text = inner
+            .settings
+            .lock()
+            .map(|settings| settings.include_attachment_text)
+            .unwrap_or(true);
+        let mut stored_attachments: Vec<ChatAttachment> = Vec::new();
+        let mut prompt_images: Vec<Value> = Vec::new();
+        let mut attachment_notes: Vec<String> = Vec::new();
+        let mut total_attachment_bytes = 0u64;
+        for attachment in &input.attachments {
+            let is_image = attachment.kind == "image"
+                || attachment
+                    .mime_type
+                    .as_deref()
+                    .map(|mime| mime.starts_with("image/"))
+                    .unwrap_or(false);
+            if is_image && selected_image_support != Some(true) {
+                return Err(
+                    "The selected model is not confirmed to support image input. Enable image input in Provider setup or remove the image attachment."
+                        .to_string(),
+                );
+            }
+            if attachment.data_base64.is_none() {
+                attachment_notes.push(format!(
+                    "Attached file \"{}\" ({} bytes).",
+                    attachment.name, attachment.size
+                ));
+            }
+            let (stored, image, note) = broker::prepare_attachment(
+                attachment,
+                &input.conversation_id,
+                &workspace,
+                &inner.paths.uploads_root,
+                include_attachment_text,
+            )?;
+            total_attachment_bytes = total_attachment_bytes.saturating_add(stored.size);
+            if total_attachment_bytes > 25 * 1024 * 1024 {
+                return Err("Total attachment size exceeds the 25 MB limit.".to_string());
+            }
+            if let Some(image) = image {
+                prompt_images.push(image);
+            }
+            if let Some(note) = note {
+                attachment_notes.push(note);
+            }
+            stored_attachments.push(stored);
+        }
+        if !prompt_images.is_empty() {
+            attachment_notes.push(format!(
+                "{} image attachment(s) are included with this message as real image content; analyze them rather than guessing.",
+                prompt_images.len()
+            ));
+        }
 
         let run_id = store::new_run_id();
         let user_message_id = store::new_message_id("user");
@@ -769,10 +1181,10 @@ impl PiRuntime {
             text: text.clone(),
             created_at: store::now_iso(),
             status: "complete".to_string(),
-            attachments: if input.attachments.is_empty() {
+            attachments: if stored_attachments.is_empty() {
                 None
             } else {
-                Some(input.attachments.clone())
+                Some(stored_attachments)
             },
             error: None,
         };
@@ -794,10 +1206,6 @@ impl PiRuntime {
             .paths
             .runs_dir
             .join(format!("{}-{}", std::process::id(), run_id));
-        let workspace = inner
-            .paths
-            .workspace_root
-            .join(sanitize_dir_component(&input.conversation_id));
         let setup_result = (|| -> Result<(), String> {
             fs::create_dir_all(&run_dir)
                 .map_err(|_| "Unable to create the Pi run directory.".to_string())?;
@@ -812,7 +1220,7 @@ impl PiRuntime {
             fs::write(run_dir.join("settings.json"), settings)
                 .map_err(|_| "Unable to write Pi settings.".to_string())?;
             let brief = fs::read_to_string(&inner.paths.system_brief).unwrap_or_else(|_| {
-                "You are Droid, a helpful desktop assistant running on Windows.".to_string()
+                "You are Droid, a helpful desktop assistant running on Windows. Use the droid_* tools to read, create or edit files, search, run PowerShell commands, launch apps or control the desktop. Do not merely print commands or code as text when the user asked you to perform an action: execute the action with the appropriate tool and report what actually happened. Ask for approval when the broker requires it. Never expose provider API keys or secrets.".to_string()
             });
             fs::write(run_dir.join("AGENTS.md"), brief)
                 .map_err(|_| "Unable to write Pi instructions.".to_string())?;
@@ -829,6 +1237,29 @@ impl PiRuntime {
             );
             return Err(error);
         }
+
+        let broker = match broker::start_broker(
+            workspace.clone(),
+            inner.settings.clone(),
+            inner.approvals.clone(),
+            inner.cua.clone(),
+            inner.app_handle.clone(),
+            run_id.clone(),
+            input.conversation_id.clone(),
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&run_dir);
+                drop(inner);
+                self.finalize_early_error(
+                    &run_id,
+                    &input.conversation_id,
+                    &assistant_message_id,
+                    &error,
+                );
+                return Err(error);
+            }
+        };
 
         let node_exe = inner.paths.node_exe.clone();
         let pi_cli = inner.paths.pi_cli.clone();
@@ -854,7 +1285,14 @@ impl PiRuntime {
             .env("PI_OFFLINE", "1")
             .env("PI_SKIP_VERSION_CHECK", "1")
             .env("PI_SELF_UPDATE_COMMAND", "droid-update-disabled")
+            .env("DROID_BROKER_URL", broker.url())
+            .env("DROID_BROKER_TOKEN", broker.token())
             .env_remove("DROID_PROVIDER_API_KEY");
+        if inner.paths.broker_extension.is_file() {
+            command
+                .arg("--broker-extension")
+                .arg(&inner.paths.broker_extension);
+        }
         if let Some(key) = api_key.filter(|value| !value.is_empty()) {
             command.env("DROID_PROVIDER_API_KEY", key);
         }
@@ -871,6 +1309,7 @@ impl PiRuntime {
             Ok(tree) => tree,
             Err(error) => {
                 let _ = fs::remove_dir_all(&run_dir);
+                drop(broker);
                 drop(inner);
                 self.finalize_early_error(
                     &run_id,
@@ -886,6 +1325,7 @@ impl PiRuntime {
             Err(_) => {
                 let _ = fs::remove_dir_all(&run_dir);
                 let error = "Could not start the Pi runtime adapter.".to_string();
+                drop(broker);
                 drop(inner);
                 self.finalize_early_error(
                     &run_id,
@@ -900,6 +1340,7 @@ impl PiRuntime {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -915,6 +1356,7 @@ impl PiRuntime {
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
             let error = "Could not open the Pi runtime prompt channel.".to_string();
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -930,6 +1372,7 @@ impl PiRuntime {
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
             let error = "Could not open the Pi runtime output channel.".to_string();
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -940,20 +1383,18 @@ impl PiRuntime {
             return Err(error);
         };
         let stderr = child.stderr.take();
-        let attachment_note = if input.attachments.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<String> = input
-                .attachments
-                .iter()
-                .map(|attachment| attachment.name.clone())
-                .collect();
-            format!("\n\nAttached files: {}", names.join(", "))
-        };
-        let prompt_line = json!({
+        let mut prompt_message = text.clone();
+        for note in &attachment_notes {
+            prompt_message.push_str("\n\n");
+            prompt_message.push_str(note);
+        }
+        let mut prompt_line = json!({
             "type": "prompt",
-            "message": format!("{text}{attachment_note}"),
+            "message": prompt_message,
         });
+        if !prompt_images.is_empty() {
+            prompt_line["images"] = Value::Array(prompt_images);
+        }
         // The adapter does not spawn Pi until this first valid prompt arrives;
         // Job Object assignment above has completed, so Pi inherits membership.
         let mut stdin = stdin;
@@ -963,6 +1404,7 @@ impl PiRuntime {
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
             let error = "Could not send the prompt to the Pi runtime.".to_string();
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -1002,6 +1444,7 @@ impl PiRuntime {
             cancelled: cancelled.clone(),
             control: control.clone(),
             run_dir: run_dir.clone(),
+            _broker: Some(broker),
         });
         let handle = inner.app_handle.clone();
         drop(inner);
@@ -1054,6 +1497,7 @@ impl PiRuntime {
 
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
+            let _ = heartbeat_cua_lease(&self.inner);
             if line.trim().is_empty() {
                 continue;
             }
@@ -1194,9 +1638,24 @@ impl PiRuntime {
                 let _ = active.child.wait();
             }
         }
+        // Task end always releases the desktop-control lease (if this run
+        // acquired one) and tears down the task-scoped driver session.
+        let control_released = inner.cua.release_task_lease(&run_id);
         drop(inner);
         let _ = fs::remove_dir_all(&run_dir);
 
+        if let Some(seq) = control_released {
+            emit_control_state(
+                &handle,
+                json!({
+                    "active": false,
+                    "suspended": false,
+                    "runId": &run_id,
+                    "conversationId": &conversation_id,
+                    "seq": seq,
+                }),
+            );
+        }
         if let Some(message) = &final_message {
             emit_payload(&handle, message_event(&run_id, &conversation_id, message));
         }
@@ -1262,6 +1721,7 @@ impl PiRuntime {
 
     pub fn shutdown_all(&self) {
         let mut cleanup: Option<(RunControl, PathBuf)> = None;
+        let mut release_control: Option<(Arc<CuaController>, String, Option<AppHandle>)> = None;
         {
             let mut inner = self.lock();
             if let Some(mut active) = inner.active.take() {
@@ -1271,7 +1731,25 @@ impl PiRuntime {
                 active.tree.terminate();
                 let _ = active.child.kill();
                 let _ = active.child.wait();
+                release_control = Some((
+                    inner.cua.clone(),
+                    active.run_id.clone(),
+                    inner.app_handle.clone(),
+                ));
                 cleanup = Some((active.control.clone(), active.run_dir.clone()));
+            }
+        }
+        if let Some((cua, run_id, handle)) = release_control {
+            if let Some(seq) = cua.release_task_lease(&run_id) {
+                emit_control_state(
+                    &handle,
+                    json!({
+                        "active": false,
+                        "suspended": false,
+                        "runId": run_id,
+                        "seq": seq,
+                    }),
+                );
             }
         }
         if let Some((control, run_dir)) = cleanup {
@@ -1320,6 +1798,163 @@ mod tests {
         fs::write(pi_dir.join("package.json"), r#"{"version":"1.10.0"}"#).expect("package");
         fs::write(resources.join("adapter").join("adapter.js"), b"stub").expect("adapter");
         fs::write(resources.join("adapter").join("provider.js"), b"stub").expect("provider");
+        fs::write(resources.join("adapter").join("droid-broker.ts"), b"stub")
+            .expect("broker extension");
+    }
+
+    fn attach_active_run(
+        runtime: &PiRuntime,
+        run_id: &str,
+        conversation_id: &str,
+        cancelled: bool,
+        exited: bool,
+    ) {
+        let mut command = Command::new("cmd");
+        if exited {
+            command.args(["/C", "exit", "0"]);
+        } else {
+            command.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn test run");
+        let tree = ProcessTree::create().expect("job");
+        let stdin = child.stdin.take().expect("stdin");
+        if exited {
+            let _ = child.wait();
+        } else {
+            tree.assign(&child).expect("assign test run");
+        }
+        runtime.lock().active = Some(ActiveRun {
+            run_id: run_id.to_string(),
+            conversation_id: conversation_id.to_string(),
+            child,
+            stdin,
+            tree,
+            cancelled: Arc::new(AtomicBool::new(cancelled)),
+            control: Arc::new((Mutex::new(false), Condvar::new())),
+            run_dir: std::env::temp_dir().join(format!("droid-test-run-{run_id}")),
+            _broker: None,
+        });
+    }
+
+    fn clear_active_run(runtime: &PiRuntime) {
+        if let Some(mut active) = runtime.lock().active.take() {
+            active.tree.terminate();
+            let _ = active.child.kill();
+            let _ = active.child.wait();
+        }
+    }
+
+    #[test]
+    fn heartbeat_renews_live_owner_across_many_scaled_ttls_and_rejects_competing_run() {
+        let _guard = crate::process_tree::ASSIGN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = temp_root("lease-heartbeat");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let cua = Arc::new(CuaController::with_lease_ttl(
+            root.join("missing-cua-driver.exe"),
+            Duration::from_millis(60),
+        ));
+        let first = cua
+            .acquire_task_lease("run-live", "conv-live")
+            .expect("lease");
+        runtime.lock().cua = cua.clone();
+        attach_active_run(&runtime, "run-live", "conv-live", false, false);
+        let initial = cua.lease().expect("initial");
+
+        // Scaled equivalent of waiting through several >90s production lease
+        // windows while the model is thinking and no CUA action is dispatched.
+        for _ in 0..8 {
+            std::thread::sleep(Duration::from_millis(15));
+            assert!(
+                heartbeat_cua_lease(&runtime.inner).is_none(),
+                "live owner should renew without releasing"
+            );
+        }
+        let held = cua.lease().expect("lease remains held");
+        assert_eq!(held.lease_id, first.seq);
+        assert_eq!(held.actions, 1);
+        assert_eq!(held.last_activity_ms, initial.last_activity_ms);
+        assert!(held.last_heartbeat_ms >= initial.last_heartbeat_ms);
+        assert!(held.expires_at_ms >= initial.expires_at_ms);
+
+        // A concurrent run still sees the lease as exclusive while the live
+        // owner is being renewed.
+        let busy = cua
+            .acquire_task_lease("run-other", "conv-other")
+            .expect_err("competing run must stay blocked");
+        assert!(busy.contains("busy"));
+
+        clear_active_run(&runtime);
+        let released = heartbeat_cua_lease(&runtime.inner).expect("abandoned cleanup");
+        assert_eq!(released.reason, "abandoned");
+        assert_eq!(released.expiry.run_id, "run-live");
+        assert!(released.expiry.seq > first.seq);
+        assert!(cua.lease().is_none());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn heartbeat_releases_cancelled_crashed_and_wrong_owner_leases_immediately() {
+        let _guard = crate::process_tree::ASSIGN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = temp_root("lease-cleanup");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let cua = Arc::new(CuaController::with_lease_ttl(
+            root.join("missing-cua-driver.exe"),
+            Duration::from_secs(90),
+        ));
+        runtime.lock().cua = cua.clone();
+
+        cua.acquire_task_lease("run-cancel", "conv-cancel")
+            .expect("lease");
+        attach_active_run(&runtime, "run-cancel", "conv-cancel", true, false);
+        let cancelled = heartbeat_cua_lease(&runtime.inner).expect("cancelled cleanup");
+        assert_eq!(cancelled.reason, "cancelled");
+        assert!(!cancelled.expired);
+        assert!(cua.lease().is_none());
+        clear_active_run(&runtime);
+
+        cua.acquire_task_lease("run-crash", "conv-crash")
+            .expect("lease");
+        attach_active_run(&runtime, "run-crash", "conv-crash", false, true);
+        let crashed = heartbeat_cua_lease(&runtime.inner).expect("crashed cleanup");
+        assert_eq!(crashed.reason, "crashed");
+        assert!(!crashed.expired);
+        assert!(cua.lease().is_none());
+        clear_active_run(&runtime);
+
+        cua.acquire_task_lease("run-old", "conv-old")
+            .expect("lease");
+        attach_active_run(&runtime, "run-new", "conv-new", false, false);
+        let mismatch = heartbeat_cua_lease(&runtime.inner).expect("wrong owner cleanup");
+        assert_eq!(mismatch.reason, "owner_mismatch");
+        assert_eq!(mismatch.expiry.run_id, "run-old");
+        assert!(cua.lease().is_none());
+        clear_active_run(&runtime);
+
+        // Take Control still revokes immediately and no later heartbeat can
+        // recreate or renew the lease.
+        cua.acquire_task_lease("run-take", "conv-take")
+            .expect("lease");
+        let took = runtime.cua_take_control();
+        assert_eq!(took.get("suspended").and_then(Value::as_bool), Some(true));
+        assert!(cua.lease().is_none());
+        assert!(heartbeat_cua_lease(&runtime.inner).is_none());
+        let resumed = runtime.cua_resume();
+        assert_eq!(
+            resumed.get("suspended").and_then(Value::as_bool),
+            Some(false)
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
@@ -1346,6 +1981,32 @@ mod tests {
         assert_eq!(status.state, "ready");
         assert_eq!(status.pi_version.as_deref(), Some("1.10.0"));
         assert!(!status.provider_configured);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn lease_sweeper_expires_idle_cua_lease_once() {
+        let root = temp_root("lease-sweep");
+        let paths = RuntimePaths::new(&root.join("resources"), &root.join("local"));
+        let runtime = PiRuntime::from_paths(paths, None);
+        let cua = Arc::new(CuaController::with_lease_ttl(
+            root.join("missing-cua-driver.exe"),
+            Duration::from_millis(25),
+        ));
+        let lease = cua
+            .acquire_task_lease("run-sweep", "conv-sweep")
+            .expect("lease");
+        runtime.lock().cua = cua;
+        assert!(runtime.expire_idle_cua_lease().is_none());
+        std::thread::sleep(Duration::from_millis(60));
+        let expired = runtime
+            .expire_idle_cua_lease()
+            .expect("idle lease should expire");
+        assert_eq!(expired.run_id, "run-sweep");
+        assert_eq!(expired.conversation_id, "conv-sweep");
+        assert!(expired.seq > lease.seq);
+        assert!(runtime.expire_idle_cua_lease().is_none());
+        assert!(runtime.lock().cua.lease().is_none());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1384,6 +2045,7 @@ mod tests {
                 .map(|level| level.to_string())
                 .collect(),
             thinking_level: "off".to_string(),
+            thinking_format: None,
             models: Vec::new(),
         };
         let view = runtime.save_provider(config, None).expect("save");
@@ -1530,6 +2192,7 @@ mod tests {
             cancelled,
             control: control.clone(),
             run_dir: run_dir.clone(),
+            _broker: None,
         });
         let cleanup_dir = run_dir.clone();
         let cleanup_control = control.clone();
@@ -1642,6 +2305,13 @@ mod tests {
                 provider_config: droid.join("providers").join("provider.json"),
                 provider_secret: droid.join("secrets").join("provider.bin"),
                 system_brief: agent_root.join("droid").join("system.md"),
+                uploads_root: droid.join("data").join("uploads"),
+                settings_file: droid.join("data").join("settings.json"),
+                broker_extension: repo_root()
+                    .join("pi-runtime")
+                    .join("adapter")
+                    .join("droid-broker.ts"),
+                cua_driver: root.join("cua-driver").join("cua-driver.exe"),
             }
         }
 
@@ -1662,6 +2332,7 @@ mod tests {
                     .map(|level| level.to_string())
                     .collect(),
                 thinking_level: "off".to_string(),
+                thinking_format: None,
                 models: Vec::new(),
             };
             runtime.save_provider(config, None).expect("save provider");
@@ -1979,6 +2650,94 @@ mod tests {
                 .expect("assistant message");
             assert_eq!(message.status, "stopped");
             assert!(!contains_file_named(&root, "pi.pid"));
+            let _ = fs::remove_dir_all(root);
+        }
+
+        #[test]
+        fn take_control_cancels_active_run_and_blocks_sends_until_resume() {
+            let _guard = ASSIGN_TEST_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _env = TestEnvGuard::set("MOCK_PI_SPAWN_CHILD", "1");
+            let root = temp_root("take-control");
+            let runtime = runtime_with_mock(&root);
+            let conversation = runtime.create_conversation().expect("create conversation");
+            let response = send_slow_turn(&runtime, &conversation.id);
+            let run_dir = {
+                let inner = runtime.lock();
+                inner.active.as_ref().expect("active run").run_dir.clone()
+            };
+            assert!(wait_for_file(
+                &run_dir.join("pi.pid"),
+                Duration::from_secs(20)
+            ));
+            let _ = wait_for_assistant(
+                &runtime,
+                &conversation.id,
+                &response.assistant_message_id,
+                Duration::from_secs(20),
+                |message| message.text.contains("Partial"),
+            );
+
+            let took = runtime.cua_take_control();
+            assert_eq!(took.get("suspended").and_then(Value::as_bool), Some(true));
+            assert_eq!(took.get("cancelled").and_then(Value::as_bool), Some(true));
+            assert_eq!(
+                took.get("cancelConfirmed").and_then(Value::as_bool),
+                Some(true)
+            );
+            assert_eq!(
+                took.get("cancelledRunId").and_then(Value::as_str),
+                Some(response.run_id.as_str())
+            );
+            assert_eq!(
+                took.get("cancelledConversationId").and_then(Value::as_str),
+                Some(conversation.id.as_str())
+            );
+            assert_eq!(took.get("deniedApprovals").and_then(Value::as_u64), Some(0));
+            assert!(took.get("seq").and_then(Value::as_u64).unwrap_or(0) > 0);
+            assert!(runtime.lock().active.is_none());
+            assert!(!run_dir.exists());
+            let message = runtime
+                .get_conversation(&conversation.id)
+                .expect("conversation")
+                .messages
+                .into_iter()
+                .find(|message| message.id == response.assistant_message_id)
+                .expect("assistant message");
+            assert_eq!(message.status, "stopped");
+
+            let blocked = runtime
+                .send_message(SendMessageInput {
+                    conversation_id: conversation.id.clone(),
+                    text: "hello while suspended".to_string(),
+                    attachments: Vec::new(),
+                })
+                .expect_err("suspended control must block sends");
+            assert!(blocked.contains("taken by the user"));
+            assert_eq!(
+                runtime
+                    .cua_status()
+                    .get("suspended")
+                    .and_then(Value::as_bool),
+                Some(true)
+            );
+
+            let resumed = runtime.cua_resume();
+            assert_eq!(
+                resumed.get("suspended").and_then(Value::as_bool),
+                Some(false)
+            );
+            let took_seq = took.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            let resumed_seq = resumed.get("seq").and_then(Value::as_u64).unwrap_or(0);
+            assert!(resumed_seq > took_seq);
+            assert_eq!(
+                runtime
+                    .cua_status()
+                    .get("suspended")
+                    .and_then(Value::as_bool),
+                Some(false)
+            );
             let _ = fs::remove_dir_all(root);
         }
 

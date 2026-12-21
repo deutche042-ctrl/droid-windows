@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { DashMark } from "./DashMark";
-import { CheckIcon, CopyIcon, RetryIcon } from "./Icons";
+import { Dash } from "./Dash";
+import { CheckIcon, CopyIcon, RetryIcon, StopIcon } from "./Icons";
 import { Markdown } from "./Markdown";
 import { copyTextToClipboard } from "../lib/chat/clipboard";
 import type { ChatAttachment, ChatMessage } from "../lib/chat/types";
@@ -21,21 +21,51 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function attachmentPreview(attachment: ChatAttachment): string | null {
+  if (attachment.previewUrl !== undefined && attachment.previewUrl !== null) {
+    return attachment.previewUrl;
+  }
+  if (
+    attachment.kind === "image" &&
+    typeof attachment.dataBase64 === "string" &&
+    attachment.dataBase64.length > 0
+  ) {
+    const mime = attachment.mimeType ?? "image/png";
+    return `data:${mime};base64,${attachment.dataBase64}`;
+  }
+  return null;
+}
+
 function AttachmentChips({ attachments }: { attachments: ChatAttachment[] }) {
   if (attachments.length === 0) {
     return null;
   }
   return (
     <ul className="attachment-list attachment-list--message" aria-label="Attachments">
-      {attachments.map((attachment) => (
-        <li key={attachment.id} className="attachment-chip">
-          <span className="attachment-chip__kind" aria-hidden="true">
-            {attachment.kind === "image" ? "IMG" : "FILE"}
-          </span>
-          <span className="attachment-chip__name">{attachment.name}</span>
-          <span className="attachment-chip__size">{formatBytes(attachment.size)}</span>
-        </li>
-      ))}
+      {attachments.map((attachment) => {
+        const preview = attachmentPreview(attachment);
+        const extension = attachment.name.includes(".")
+          ? attachment.name.split(".").pop()?.toUpperCase() ?? "FILE"
+          : "FILE";
+        return (
+          <li
+            key={attachment.id}
+            className={preview === null ? "attachment-chip" : "attachment-chip attachment-chip--image"}
+          >
+            {preview !== null ? (
+              <img className="attachment-thumb" src={preview} alt={attachment.name} />
+            ) : (
+              <span className="attachment-chip__kind" aria-hidden="true">
+                {attachment.kind === "image" ? "IMG" : extension.slice(0, 4)}
+              </span>
+            )}
+            <span className="attachment-chip__meta">
+              <span className="attachment-chip__name">{attachment.name}</span>
+              <span className="attachment-chip__size">{formatBytes(attachment.size)}</span>
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -71,10 +101,12 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
   const roleLabel = isUser ? "You" : isAssistant ? "Droid" : "System";
   const classes = [
     "message",
+    "message--enter",
     isUser ? "message--user" : "message--assistant",
     message.role === "system" ? "message--system" : "",
     compact ? "message--compact" : "",
     isError ? "message--error" : "",
+    isStreaming ? "message--streaming" : "",
   ]
     .filter((value) => value.length > 0)
     .join(" ");
@@ -83,11 +115,11 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
     <article className={classes} data-role={message.role} aria-label={`${roleLabel} message`}>
       {isAssistant && !compact && (
         <div className="message__avatar">
-          <DashMark size={28} />
+          <Dash size={34} feel={isStreaming ? "thinking" : isError ? "confused" : "content"} />
         </div>
       )}
       <div className="message__body">
-        {!compact && <div className="message__role">{roleLabel}</div>}
+        {!compact && isUser && <div className="message__role">You</div>}
         <div className="message__bubble">
           {message.attachments !== undefined && message.attachments.length > 0 && (
             <AttachmentChips attachments={message.attachments} />
@@ -107,7 +139,14 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
               <span>Droid is responding…</span>
             </p>
           )}
-          {message.status === "stopped" && <p className="message__status">Stopped</p>}
+          {message.status === "stopped" && (
+            <p className="message__status" role="status">
+              <span className="message__status-icon" aria-hidden="true">
+                <StopIcon size={13} />
+              </span>
+              <span>Stopped</span>
+            </p>
+          )}
           {isError && (
             <div className="message__error" role="alert">
               <p>{message.error ?? "This message failed."}</p>

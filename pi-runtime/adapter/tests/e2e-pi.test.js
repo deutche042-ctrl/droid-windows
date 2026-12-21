@@ -13,6 +13,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const adapterPath = path.resolve(__dirname, "..", "adapter.js");
+const brokerExtensionPath = path.resolve(__dirname, "..", "droid-broker.ts");
 const runtimeRoot = process.env.DROID_E2E_RUNTIME_ROOT
   ? path.resolve(process.env.DROID_E2E_RUNTIME_ROOT)
   : "";
@@ -134,7 +135,21 @@ function prepareRuntimeDir(port) {
       },
     }),
   );
-  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ defaultTools: [] }));
+  fs.writeFileSync(
+    path.join(agentDir, "settings.json"),
+    JSON.stringify({
+      defaultTools: [
+        "droid_read_file",
+        "droid_write_file",
+        "droid_edit_file",
+        "droid_list_dir",
+        "droid_search_files",
+        "droid_run_command",
+        "droid_launch_app",
+        "droid_desktop_control",
+      ],
+    }),
+  );
   fs.writeFileSync(path.join(agentDir, "AGENTS.md"), "You are a test assistant.");
   return { root, agentDir, sessionDir, workspace };
 }
@@ -167,6 +182,7 @@ function runActualAdapter(port, dirs, prompt, options = {}) {
       "--model", "mock-model",
       "--thinking", "off",
       "--session-id", "droid-e2e-session",
+      "--broker-extension", brokerExtensionPath,
     ],
     { cwd: dirs.workspace, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
   );
@@ -224,6 +240,13 @@ test("actual Pi CLI streams a turn through the adapter to the local mock provide
         `unexpected authorization header: ${item.authorization}`,
       );
     }
+    const chatRequest = requests.find((item) => item.method === "POST" && item.url === "/v1/chat/completions");
+    const body = chatRequest ? JSON.parse(chatRequest.body || "{}") : {};
+    const toolNames = (body.tools || []).map((tool) => tool.function && tool.function.name).filter(Boolean);
+    assert.ok(toolNames.includes("droid_read_file"), `missing broker tools: ${JSON.stringify(toolNames)}`);
+    assert.ok(toolNames.includes("droid_run_command"), `missing command tool: ${JSON.stringify(toolNames)}`);
+    assert.ok(!toolNames.includes("bash"), "built-in bash must stay disabled");
+    assert.ok(!toolNames.includes("read"), "built-in read must stay disabled");
     assert.equal(process.env.DROID_PROVIDER_API_KEY, undefined);
   } finally {
     await new Promise((resolve) => server.close(resolve));

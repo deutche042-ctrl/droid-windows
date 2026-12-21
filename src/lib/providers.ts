@@ -13,6 +13,8 @@ export interface ProviderModel {
   maxTokens?: number;
   reasoning?: boolean;
   thinkingLevels?: string[];
+  /** null/undefined means the provider did not report vision support. */
+  image?: boolean | null;
 }
 
 export interface ProviderConfig {
@@ -25,6 +27,7 @@ export interface ProviderConfig {
   reasoning: boolean;
   thinkingLevels: string[];
   thinkingLevel: string;
+  thinkingFormat?: string | null;
   models: ProviderModel[];
 }
 

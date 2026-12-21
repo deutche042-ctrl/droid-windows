@@ -34,6 +34,18 @@ export function createUnavailableChatService(): ChatService {
     async createConversation(): Promise<Conversation> {
       throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
     },
+    async renameConversation(): Promise<Conversation> {
+      throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
+    },
+    async setConversationPinned(): Promise<Conversation> {
+      throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
+    },
+    async setConversationArchived(): Promise<Conversation> {
+      throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
+    },
+    async deleteConversation(): Promise<void> {
+      throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
+    },
     async sendMessage(): Promise<void> {
       throw new ChatRuntimeUnavailableError(RUNTIME_UNAVAILABLE_MESSAGE);
     },

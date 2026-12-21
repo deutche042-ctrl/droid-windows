@@ -64,6 +64,18 @@ function summarize(conversation: Conversation): ConversationSummary {
     preview: last === undefined ? "No messages yet" : messagePreview(last),
     updatedAt: conversation.updatedAt,
     pinned: conversation.pinned,
+    named: conversation.named,
+    archived: conversation.archived,
+  };
+}
+
+function cloneConversation(conversation: Conversation): Conversation {
+  return {
+    ...conversation,
+    messages: conversation.messages.map((message) => ({
+      ...message,
+      attachments: message.attachments?.slice(),
+    })),
   };
 }
 
@@ -102,6 +114,16 @@ function waitForChunk(ms: number, turn: PreviewTurn): Promise<void> {
   });
 }
 
+function conversionSafeTitle(text: string): string {
+  const line = text.split(/\r?\n/).map((part) => part.trim()).find((part) => part.length > 0);
+  if (line === undefined) {
+    return "New chat";
+  }
+  const short = line.replace(/[.!?,;:]+$/u, "");
+  const title = short.length <= 60 ? short : `${short.slice(0, 59).trimEnd()}\u2026`;
+  return title.charAt(0).toUpperCase() + title.slice(1);
+}
+
 function attachmentLabel(attachments: ChatAttachment[]): string {
   if (attachments.length === 0) {
     return "";
@@ -131,7 +153,19 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
     async listConversations(): Promise<ConversationSummary[]> {
       return Array.from(conversations.values())
         .slice()
-        .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+        .sort((left, right) => {
+          const leftArchived = left.archived === true;
+          const rightArchived = right.archived === true;
+          if (leftArchived !== rightArchived) {
+            return leftArchived ? 1 : -1;
+          }
+          const leftPinned = left.pinned === true && !leftArchived;
+          const rightPinned = right.pinned === true && !rightArchived;
+          if (leftPinned !== rightPinned) {
+            return leftPinned ? -1 : 1;
+          }
+          return right.updatedAt.localeCompare(left.updatedAt);
+        })
         .map(summarize);
     },
     async getConversation(id: string): Promise<Conversation> {
@@ -139,13 +173,7 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
       if (conversation === undefined) {
         throw new Error(`Conversation "${id}" was not found.`);
       }
-      return {
-        ...conversation,
-        messages: conversation.messages.map((message) => ({
-          ...message,
-          attachments: message.attachments?.slice(),
-        })),
-      };
+      return cloneConversation(conversation);
     },
     async createConversation(): Promise<Conversation> {
       const id = `preview-new-${nextId++}`;
@@ -158,6 +186,48 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
       };
       conversations.set(id, conversation);
       return { ...conversation, messages: [] };
+    },
+    async renameConversation(id: string, title: string): Promise<Conversation> {
+      const conversation = conversations.get(id);
+      if (conversation === undefined) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      const collapsed = title.trim().replace(/\s+/g, " ");
+      if (collapsed.length === 0) {
+        throw new Error("Conversation title cannot be empty.");
+      }
+      conversation.title = collapsed.slice(0, 80);
+      conversation.named = true;
+      return cloneConversation(conversation);
+    },
+    async setConversationPinned(id: string, pinned: boolean): Promise<Conversation> {
+      const conversation = conversations.get(id);
+      if (conversation === undefined) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      conversation.pinned = pinned ? true : undefined;
+      return cloneConversation(conversation);
+    },
+    async setConversationArchived(id: string, archived: boolean): Promise<Conversation> {
+      const conversation = conversations.get(id);
+      if (conversation === undefined) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      conversation.archived = archived;
+      if (archived) {
+        conversation.pinned = undefined;
+      }
+      return cloneConversation(conversation);
+    },
+    async deleteConversation(id: string): Promise<void> {
+      if (!conversations.has(id)) {
+        throw new Error(`Conversation "${id}" was not found.`);
+      }
+      const active = activeTurns.get(id);
+      if (active !== undefined) {
+        throw new Error("Stop the active response before deleting this conversation.");
+      }
+      conversations.delete(id);
     },
     async sendMessage(input: SendMessageInput, handlers: ChatStreamHandlers): Promise<void> {
       const conversation = conversations.get(input.conversationId);
@@ -222,7 +292,10 @@ export function createPreviewChatService(seed: Conversation[] = PREVIEW_CONVERSA
         }
         assistant.status = "complete";
         conversation.updatedAt = FIXTURE_TIMESTAMP;
-        conversation.title = conversation.title === "New chat" ? input.text.trim().slice(0, 40) || "New chat" : conversation.title;
+        conversation.title =
+          conversation.named !== true && conversation.title === "New chat"
+            ? conversionSafeTitle(input.text)
+            : conversation.title;
         handlers.onMessage({ ...assistant });
         handlers.onDone();
       } finally {

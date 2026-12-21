@@ -34,7 +34,7 @@ function truncateChars(text, max) {
 }
 
 function parseArgs(argv) {
-  const out = { piCli: "", model: "", thinking: "", sessionId: "" };
+  const out = { piCli: "", model: "", thinking: "", sessionId: "", brokerExtension: "" };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i];
     const value = argv[i + 1];
@@ -49,6 +49,9 @@ function parseArgs(argv) {
       i += 1;
     } else if (key === "--session-id") {
       out.sessionId = value || "";
+      i += 1;
+    } else if (key === "--broker-extension") {
+      out.brokerExtension = value || "";
       i += 1;
     }
   }
@@ -151,6 +154,18 @@ function main() {
   }
   if (options.sessionId) {
     piArgs.push("--session-id", options.sessionId);
+  }
+  if (options.brokerExtension) {
+    piArgs.push(
+      "--no-extensions",
+      "--no-mcp",
+      "--no-skills",
+      "--no-prompt-templates",
+      "--no-themes",
+      "--no-builtin-tools",
+      "--extension",
+      options.brokerExtension,
+    );
   }
 
   let child = null;
@@ -526,7 +541,7 @@ function main() {
     return spawned;
   }
 
-  function startPrompt(message) {
+  function startPrompt(message, images) {
     if (promptSent || done) {
       return;
     }
@@ -544,7 +559,11 @@ function main() {
       return;
     }
     try {
-      piChild.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message })}\n`);
+      const prompt = { id: "1", type: "prompt", message };
+      if (Array.isArray(images) && images.length > 0) {
+        prompt.images = images;
+      }
+      piChild.stdin.write(`${JSON.stringify(prompt)}\n`);
     } catch (err) {
       finalize(false, `Could not send the prompt to Pi: ${err && err.message ? err.message : "unknown error"}`, false);
       try {
@@ -612,7 +631,8 @@ function main() {
       } else if (command && command.type === "prompt") {
         if (!promptSent) {
           const message = typeof command.message === "string" ? command.message : "";
-          startPrompt(message);
+          const images = Array.isArray(command.images) ? command.images : [];
+          startPrompt(message, images);
         }
       } else if (child === null && !done) {
         finalize(false, "Invalid startup command received from host.", false);

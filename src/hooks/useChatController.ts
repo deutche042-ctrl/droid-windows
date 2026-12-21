@@ -26,6 +26,8 @@ interface SendFailure {
   error: string;
 }
 
+export type ChatActionResult = { ok: true } | { ok: false; error: string };
+
 export interface ChatController {
   conversations: ConversationSummary[];
   conversationsState: LoadState;
@@ -36,11 +38,16 @@ export interface ChatController {
   conversationError: string | null;
   sending: boolean;
   running: boolean;
+  toolActivity: { name: string; description: string } | null;
   sendError: string | null;
   retryableMessageIds: string[];
   loadConversations: () => Promise<void>;
   selectConversation: (id: string) => void;
   createConversation: () => Promise<void>;
+  renameConversation: (id: string, title: string) => Promise<ChatActionResult>;
+  setConversationPinned: (id: string, pinned: boolean) => Promise<ChatActionResult>;
+  setConversationArchived: (id: string, archived: boolean) => Promise<ChatActionResult>;
+  deleteConversation: (id: string) => Promise<ChatActionResult>;
   sendMessage: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
   retryMessage: (messageId: string) => Promise<void>;
   cancelRun: () => Promise<void>;
@@ -65,6 +72,8 @@ function summarize(conversation: Conversation): ConversationSummary {
     preview: last === undefined ? "No messages yet" : messagePreview(last),
     updatedAt: conversation.updatedAt,
     pinned: conversation.pinned,
+    named: conversation.named,
+    archived: conversation.archived,
   };
 }
 
@@ -105,6 +114,7 @@ function applyFailureMessages(
 
 export function useChatController(service: ChatService): ChatController {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const conversationsRef = useRef<ConversationSummary[]>([]);
   const [conversationsState, setConversationsState] = useState<LoadState>("loading");
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
@@ -113,6 +123,7 @@ export function useChatController(service: ChatService): ChatController {
   const [conversationError, setConversationError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState(false);
+  const [toolActivity, setToolActivity] = useState<{ name: string; description: string } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [failures, setFailures] = useState<Record<string, SendFailure>>({});
 
@@ -129,6 +140,7 @@ export function useChatController(service: ChatService): ChatController {
   const failuresRef = useRef<Record<string, SendFailure>>({});
   const conversationCacheRef = useRef<Map<string, Conversation>>(new Map());
   conversationRef.current = conversation;
+  conversationsRef.current = conversations;
   selectedRef.current = selectedConversationId;
   sendingRef.current = sending;
   runningRef.current = running;
@@ -197,7 +209,7 @@ export function useChatController(service: ChatService): ChatController {
         ? previous.messages.map((item) => (item.id === message.id ? message : item))
         : [...previous.messages, message];
       const title =
-        previous.title === "New chat" && message.role === "user"
+        previous.named !== true && previous.title === "New chat" && message.role === "user"
           ? conversationTitleFromPrompt(message.text)
           : previous.title;
       return { ...previous, title, messages, updatedAt: message.createdAt };
@@ -209,7 +221,7 @@ export function useChatController(service: ChatService): ChatController {
             return summary;
           }
           const title =
-            summary.title === "New chat" && message.role === "user"
+            summary.named !== true && summary.title === "New chat" && message.role === "user"
               ? conversationTitleFromPrompt(message.text)
               : summary.title;
           return {
@@ -299,6 +311,120 @@ export function useChatController(service: ChatService): ChatController {
     await createConversationInternal();
   }, [createConversationInternal]);
 
+  const applyConversationUpdate = useCallback((updated: Conversation): void => {
+    conversationCacheRef.current.set(updated.id, updated);
+    setConversation((previous) => {
+      if (previous === null || previous.id !== updated.id) {
+        return previous;
+      }
+      const merged = applyFailureMessages(
+        applyStoppedMessages(updated, stoppedMessagesRef.current),
+        failuresRef.current,
+      );
+      return merged;
+    });
+    setConversations((previous) => {
+      const exists = previous.some((item) => item.id === updated.id);
+      const next = exists
+        ? previous.map((item) => (item.id === updated.id ? summarize(updated) : item))
+        : [...previous, summarize(updated)];
+      return sortConversations(next);
+    });
+  }, []);
+
+  const renameConversation = useCallback(
+    async (id: string, title: string): Promise<ChatActionResult> => {
+      try {
+        const updated = await service.renameConversation(id, title);
+        if (!mountedRef.current) {
+          return { ok: true };
+        }
+        applyConversationUpdate(updated);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: formatIpcError(error) };
+      }
+    },
+    [applyConversationUpdate, service],
+  );
+
+  const setConversationPinned = useCallback(
+    async (id: string, pinned: boolean): Promise<ChatActionResult> => {
+      try {
+        const updated = await service.setConversationPinned(id, pinned);
+        if (!mountedRef.current) {
+          return { ok: true };
+        }
+        applyConversationUpdate(updated);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: formatIpcError(error) };
+      }
+    },
+    [applyConversationUpdate, service],
+  );
+
+  const setConversationArchived = useCallback(
+    async (id: string, archived: boolean): Promise<ChatActionResult> => {
+      try {
+        const updated = await service.setConversationArchived(id, archived);
+        if (!mountedRef.current) {
+          return { ok: true };
+        }
+        applyConversationUpdate(updated);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: formatIpcError(error) };
+      }
+    },
+    [applyConversationUpdate, service],
+  );
+
+  const deleteConversation = useCallback(
+    async (id: string): Promise<ChatActionResult> => {
+      try {
+        await service.deleteConversation(id);
+      } catch (error) {
+        return { ok: false, error: formatIpcError(error) };
+      }
+      if (!mountedRef.current) {
+        return { ok: true };
+      }
+      conversationCacheRef.current.delete(id);
+      setFailures((previous) => {
+        const next: Record<string, SendFailure> = {};
+        for (const [messageId, failure] of Object.entries(previous)) {
+          if (failure.conversationId !== id) {
+            next[messageId] = failure;
+          }
+        }
+        return next;
+      });
+      const remaining = sortConversations(
+        conversationsRef.current.filter((item) => item.id !== id),
+      );
+      conversationsRef.current = remaining;
+      setConversations(remaining);
+      if (selectedRef.current === id) {
+        const nextConversation = remaining.find((item) => item.archived !== true);
+        if (nextConversation !== undefined) {
+          selectConversation(nextConversation.id);
+        } else {
+          requestRef.current += 1;
+          selectedRef.current = null;
+          conversationRef.current = null;
+          setSelectedConversationId(null);
+          setConversation(null);
+          setConversationState("idle");
+          setConversationError(null);
+          setSendError(null);
+        }
+      }
+      return { ok: true };
+    },
+    [selectConversation, service],
+  );
+
   const runSend = useCallback(
     async (input: SendMessageInput, userMessageId: string): Promise<SendResult> => {
       if (sendingRef.current || runningRef.current || activeRunRef.current !== null) {
@@ -331,6 +457,7 @@ export function useChatController(service: ChatService): ChatController {
       activeRunRef.current = run;
       setSending(true);
       setRunning(true);
+      setToolActivity(null);
       sendingRef.current = true;
       runningRef.current = true;
       setSendError(null);
@@ -371,6 +498,18 @@ export function useChatController(service: ChatService): ChatController {
             acknowledge({ ok: true });
           }
         },
+        onTool: (tool) => {
+          if (run.cancelled) {
+            return;
+          }
+          if (mountedRef.current) {
+            setToolActivity(tool);
+          }
+          if (!run.accepted) {
+            run.accepted = true;
+            acknowledge({ ok: true });
+          }
+        },
         onError: (message) => {
           if (run.cancelled) {
             return;
@@ -393,6 +532,7 @@ export function useChatController(service: ChatService): ChatController {
           if (mountedRef.current) {
             setSending(false);
             setRunning(false);
+            setToolActivity(null);
             sendingRef.current = false;
             runningRef.current = false;
           }
@@ -410,6 +550,7 @@ export function useChatController(service: ChatService): ChatController {
           if (mountedRef.current) {
             setSending(false);
             setRunning(false);
+            setToolActivity(null);
             sendingRef.current = false;
             runningRef.current = false;
             registerFailure({
@@ -441,6 +582,7 @@ export function useChatController(service: ChatService): ChatController {
           if (mountedRef.current) {
             setSending(false);
             setRunning(false);
+            setToolActivity(null);
             sendingRef.current = false;
             runningRef.current = false;
           }
@@ -497,7 +639,7 @@ export function useChatController(service: ChatService): ChatController {
           attachments: attachments.slice(),
         };
         const nextTitle =
-          activeTarget.title === "New chat" && trimmed.length > 0
+          activeTarget.named !== true && activeTarget.title === "New chat" && trimmed.length > 0
             ? conversationTitleFromPrompt(trimmed)
             : activeTarget.title;
 
@@ -522,7 +664,7 @@ export function useChatController(service: ChatService): ChatController {
               return {
                 ...summary,
                 title:
-                  summary.title === "New chat" && trimmed.length > 0
+                  summary.named !== true && summary.title === "New chat" && trimmed.length > 0
                     ? conversationTitleFromPrompt(trimmed)
                     : summary.title,
                 preview: messagePreview(userMessage),
@@ -603,6 +745,7 @@ export function useChatController(service: ChatService): ChatController {
     }
     setSending(false);
     setRunning(false);
+    setToolActivity(null);
     sendingRef.current = false;
     runningRef.current = false;
     setConversation((previous) => {
@@ -632,11 +775,16 @@ export function useChatController(service: ChatService): ChatController {
     conversationError,
     sending,
     running,
+    toolActivity,
     sendError,
     retryableMessageIds: Object.keys(failures),
     loadConversations,
     selectConversation,
     createConversation,
+    renameConversation,
+    setConversationPinned,
+    setConversationArchived,
+    deleteConversation,
     sendMessage,
     retryMessage,
     cancelRun,

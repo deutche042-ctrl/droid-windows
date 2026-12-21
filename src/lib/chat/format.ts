@@ -42,8 +42,15 @@ export function formatRelativeTime(iso: string): string {
 
 export function sortConversations(conversations: ConversationSummary[]): ConversationSummary[] {
   return conversations.slice().sort((left, right) => {
-    if (Boolean(left.pinned) !== Boolean(right.pinned)) {
-      return left.pinned ? -1 : 1;
+    const leftArchived = left.archived === true;
+    const rightArchived = right.archived === true;
+    if (leftArchived !== rightArchived) {
+      return leftArchived ? 1 : -1;
+    }
+    const leftPinned = left.pinned === true && !leftArchived;
+    const rightPinned = right.pinned === true && !rightArchived;
+    if (leftPinned !== rightPinned) {
+      return leftPinned ? -1 : 1;
     }
     return right.updatedAt.localeCompare(left.updatedAt);
   });

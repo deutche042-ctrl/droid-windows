@@ -25,6 +25,11 @@ pub struct ChatAttachment {
     pub name: String,
     pub size: u64,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    /// Inline attachment payload accepted on send input only; stripped before persistence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +57,13 @@ pub struct Conversation {
     pub updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// True once the user renamed the conversation manually; auto-title must
+    /// never overwrite an explicit name.
+    #[serde(default)]
+    pub named: bool,
+    /// Archived conversations stay recoverable but are separated from active lists.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +77,10 @@ pub struct ConversationSummary {
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<bool>,
+    #[serde(default)]
+    pub named: bool,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,17 +304,36 @@ impl Store {
                     updated_at: conversation.updated_at.clone(),
                     pinned: conversation.pinned,
                     needs_you: None,
+                    named: conversation.named,
+                    archived: conversation.archived,
                 }
             })
             .collect();
         summaries.sort_by(|left, right| {
-            let left_pinned = left.pinned.unwrap_or(false);
-            let right_pinned = right.pinned.unwrap_or(false);
-            right_pinned
-                .cmp(&left_pinned)
+            let left_pinned = left.pinned.unwrap_or(false) && !left.archived;
+            let right_pinned = right.pinned.unwrap_or(false) && !right.archived;
+            left.archived
+                .cmp(&right.archived)
+                .then_with(|| right_pinned.cmp(&left_pinned))
                 .then_with(|| right.updated_at.cmp(&left.updated_at))
         });
         summaries
+    }
+
+    fn summary_of(conversation: &Conversation) -> ConversationSummary {
+        let last = conversation.messages.last();
+        ConversationSummary {
+            id: conversation.id.clone(),
+            title: conversation.title.clone(),
+            preview: last
+                .map(preview_of)
+                .unwrap_or_else(|| "No messages yet".to_string()),
+            updated_at: conversation.updated_at.clone(),
+            pinned: conversation.pinned,
+            needs_you: None,
+            named: conversation.named,
+            archived: conversation.archived,
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<Conversation> {
@@ -317,11 +352,95 @@ impl Store {
             created_at: timestamp.clone(),
             updated_at: timestamp,
             pinned: None,
+            named: false,
+            archived: false,
         };
         let mut next = self.conversations.clone();
         next.insert(0, conversation.clone());
         self.commit(next)?;
         Ok(conversation)
+    }
+
+    fn update_conversation<F>(
+        &mut self,
+        conversation_id: &str,
+        mutate: F,
+    ) -> Result<Conversation, String>
+    where
+        F: FnOnce(&mut Conversation),
+    {
+        let mut next = self.conversations.clone();
+        let Some(conversation) = next.iter_mut().find(|item| item.id == conversation_id) else {
+            return Err("Conversation was not found.".to_string());
+        };
+        mutate(conversation);
+        let updated = conversation.clone();
+        self.commit(next)?;
+        Ok(updated)
+    }
+
+    pub fn rename(&mut self, conversation_id: &str, title: &str) -> Result<Conversation, String> {
+        let collapsed = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.is_empty() {
+            return Err("Conversation title cannot be empty.".to_string());
+        }
+        let bounded = if collapsed.chars().count() <= 80 {
+            collapsed
+        } else {
+            let short: String = collapsed.chars().take(79).collect();
+            format!("{}…", short.trim_end())
+        };
+        self.update_conversation(conversation_id, |conversation| {
+            conversation.title = bounded;
+            conversation.named = true;
+        })
+    }
+
+    pub fn set_pinned(
+        &mut self,
+        conversation_id: &str,
+        pinned: bool,
+    ) -> Result<Conversation, String> {
+        self.update_conversation(conversation_id, |conversation| {
+            conversation.pinned = if pinned { Some(true) } else { None };
+        })
+    }
+
+    pub fn set_archived(
+        &mut self,
+        conversation_id: &str,
+        archived: bool,
+    ) -> Result<Conversation, String> {
+        self.update_conversation(conversation_id, |conversation| {
+            conversation.archived = archived;
+            if archived {
+                conversation.pinned = None;
+            }
+        })
+    }
+
+    pub fn delete(&mut self, conversation_id: &str) -> Result<(), String> {
+        if !self
+            .conversations
+            .iter()
+            .any(|item| item.id == conversation_id)
+        {
+            return Err("Conversation was not found.".to_string());
+        }
+        let next = self
+            .conversations
+            .iter()
+            .filter(|item| item.id != conversation_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        self.commit(next)
+    }
+
+    pub fn summary(&self, conversation_id: &str) -> Option<ConversationSummary> {
+        self.conversations
+            .iter()
+            .find(|item| item.id == conversation_id)
+            .map(Self::summary_of)
     }
 
     pub fn new_conversation_id() -> String {
@@ -338,7 +457,8 @@ impl Store {
             return Err("Conversation was not found.".to_string());
         };
         for message in messages {
-            if conversation.title == "New chat"
+            if !conversation.named
+                && conversation.title == "New chat"
                 && message.role == "user"
                 && !message.text.trim().is_empty()
             {
@@ -507,6 +627,17 @@ impl SessionStore {
         Ok(session_id)
     }
 
+    pub fn remove(&mut self, conversation_id: &str) -> Result<(), String> {
+        if !self.map.contains_key(conversation_id) {
+            return Ok(());
+        }
+        let mut next = self.map.clone();
+        next.remove(conversation_id);
+        self.persist(&next)?;
+        self.map = next;
+        Ok(())
+    }
+
     pub fn set(&mut self, conversation_id: &str, session_id: &str) -> Result<(), String> {
         if !valid_session_id(session_id) {
             return Err("Pi returned an invalid session identifier.".to_string());
@@ -604,6 +735,8 @@ mod tests {
             created_at: now_iso(),
             updated_at: now_iso(),
             pinned: None,
+            named: false,
+            archived: false,
         };
         fs::write(
             &path,
@@ -669,6 +802,100 @@ mod tests {
         let mut failing = SessionStore::load(path);
         assert!(failing.set("conv-123", "valid-session-id").is_err());
         assert_eq!(failing.get("conv-123"), None);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn user_message(id: &str, conversation_id: &str, text: &str) -> ChatMessage {
+        ChatMessage {
+            id: id.to_string(),
+            conversation_id: conversation_id.to_string(),
+            role: "user".to_string(),
+            text: text.to_string(),
+            created_at: now_iso(),
+            status: "complete".to_string(),
+            attachments: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn manual_rename_wins_over_auto_title_and_persists() {
+        let root = temp_dir("rename");
+        let path = root.join("conversations.json");
+        let mut store = Store::load(path.clone());
+        let id = Store::new_conversation_id();
+        store.create(id.clone()).expect("create");
+        let renamed = store.rename(&id, "  My   project plan  ").expect("rename");
+        assert_eq!(renamed.title, "My project plan");
+        assert!(renamed.named);
+        store
+            .append_message(&id, user_message("u1", &id, "Different first prompt"))
+            .expect("append");
+        let reloaded = Store::load(path);
+        let conversation = reloaded.get(&id).expect("conversation");
+        assert_eq!(conversation.title, "My project plan");
+        assert!(conversation.named);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rename_rejects_empty_and_bounds_length() {
+        let root = temp_dir("rename-bounds");
+        let mut store = Store::load(root.join("conversations.json"));
+        let id = Store::new_conversation_id();
+        store.create(id.clone()).expect("create");
+        assert!(store.rename(&id, "   ").is_err());
+        let long = "x".repeat(120);
+        let renamed = store.rename(&id, &long).expect("rename");
+        assert_eq!(renamed.title.chars().count(), 80);
+        assert!(store.rename("missing", "Name").is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pin_archive_and_unarchive_keep_conversation_recoverable() {
+        let root = temp_dir("archive");
+        let path = root.join("conversations.json");
+        let mut store = Store::load(path.clone());
+        let first = Store::new_conversation_id();
+        let second = Store::new_conversation_id();
+        store.create(first.clone()).expect("create first");
+        store.create(second.clone()).expect("create second");
+        let pinned = store.set_pinned(&first, true).expect("pin");
+        assert_eq!(pinned.pinned, Some(true));
+        let archived = store.set_archived(&first, true).expect("archive");
+        assert!(archived.archived);
+        assert_eq!(archived.pinned, None);
+        let summaries = store.list_summaries();
+        assert!(summaries.last().expect("last").archived);
+        assert_eq!(summaries.last().expect("last").id, first);
+        let restored = store.set_archived(&first, false).expect("unarchive");
+        assert!(!restored.archived);
+        let reloaded = Store::load(path);
+        assert!(!reloaded.get(&first).expect("first").archived);
+        assert_eq!(reloaded.summary(&first).expect("summary").title, "New chat");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn deleting_conversation_removes_it_and_session_mapping() {
+        let root = temp_dir("delete");
+        let store_path = root.join("conversations.json");
+        let sessions_path = root.join("sessions.json");
+        let mut store = Store::load(store_path.clone());
+        let mut sessions = SessionStore::load(sessions_path.clone());
+        let id = Store::new_conversation_id();
+        store.create(id.clone()).expect("create");
+        sessions.get_or_create(&id).expect("session");
+        store.delete(&id).expect("delete");
+        sessions.remove(&id).expect("remove session");
+        assert!(store.get(&id).is_none());
+        assert!(store.delete(&id).is_err());
+        assert!(sessions.get(&id).is_none());
+        let reloaded_sessions = SessionStore::load(sessions_path);
+        assert!(reloaded_sessions.get(&id).is_none());
+        let reloaded_store = Store::load(store_path);
+        assert!(reloaded_store.get(&id).is_none());
         let _ = fs::remove_dir_all(root);
     }
 }

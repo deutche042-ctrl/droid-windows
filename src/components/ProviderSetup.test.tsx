@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -162,6 +162,59 @@ describe("ProviderSetup", () => {
       await Promise.resolve();
     });
     expect(keyInput).toHaveValue("second-key");
+  });
+
+  it("keeps vision off when metadata is missing and only enables it after opt-in", async () => {
+    render(<ProviderSetup open onClose={vi.fn()} />);
+    await screen.findByText(/Pi runtime: ready/);
+    const vision = screen.getByLabelText("Image input supported");
+    expect(vision).not.toBeChecked();
+
+    fireEvent.click(vision);
+    expect(vision).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Save provider" }));
+    await waitFor(() => expect(saveProviderMock).toHaveBeenCalledTimes(1));
+    const saved = saveProviderMock.mock.calls[0][0];
+    expect(saved.models.find((model) => model.id === "model-a")).toMatchObject({ image: true });
+  });
+
+  it("follows explicit model vision metadata when switching discovered models", async () => {
+    getProviderMock.mockResolvedValue({ ...BASE_VIEW, model: "", models: [] });
+    fetchProviderModelsMock.mockResolvedValue([
+      { id: "vision-model", contextWindow: 32000, image: true },
+      { id: "text-model", contextWindow: 32000 },
+    ]);
+    render(<ProviderSetup open onClose={vi.fn()} />);
+    await screen.findByText(/Pi runtime: ready/);
+    fireEvent.click(screen.getByRole("button", { name: /Fetch models/ }));
+    await screen.findByText("Found 2 models.");
+
+    const vision = screen.getByLabelText("Image input supported");
+    expect(screen.getByLabelText("Model")).toHaveValue("vision-model");
+    expect(vision).toBeChecked();
+
+    fireEvent.change(screen.getByLabelText("Discovered models"), { target: { value: "text-model" } });
+    expect(screen.getByLabelText("Model")).toHaveValue("text-model");
+    expect(vision).not.toBeChecked();
+  });
+
+  it("keeps thinking chips in sync with the advertised thinking levels", async () => {
+    render(<ProviderSetup open onClose={vi.fn()} />);
+    await screen.findByText(/Pi runtime: ready/);
+    const group = screen.getByRole("group", { name: "Supported thinking levels" });
+    expect(within(group).getByRole("button", { name: "off" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "low" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "high" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(group).getByRole("button", { name: "medium" })).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(within(group).getByRole("button", { name: "high" }));
+    fireEvent.click(within(group).getByRole("button", { name: "medium" }));
+    expect(within(group).getByRole("button", { name: "high" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(group).getByRole("button", { name: "medium" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Test configuration" }));
+    await waitFor(() => expect(testProviderMock).toHaveBeenCalledTimes(1));
+    expect(testProviderMock.mock.calls[0][0].thinkingLevels).toEqual(["off", "low", "medium"]);
   });
 
   it("focuses the modal, traps Tab, marks the background inert and restores focus", async () => {
