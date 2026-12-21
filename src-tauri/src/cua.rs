@@ -18,7 +18,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::process_tree::ProcessTree;
 
@@ -56,15 +56,38 @@ const ALLOWED_ACTIONS: [&str; 21] = [
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// Default idle window for the exclusive desktop-control lease. The lease is
+/// renewed only when the owning run dispatches another CUA action; model
+/// thinking/streaming does not keep desktop control alive indefinitely.
+const DEFAULT_LEASE_IDLE_TTL: Duration = Duration::from_secs(90);
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(0)
+}
 
 /// The task currently owning desktop control. The lease is exclusive: a
 /// different run/conversation cannot drive the desktop until the owner
-/// finishes, is cancelled or the user presses Take Control.
+/// finishes, is cancelled, expires idle, or the user presses Take Control.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControlLeaseInfo {
     pub run_id: String,
     pub conversation_id: String,
     pub actions: u64,
+    pub lease_id: u64,
+    pub created_at_ms: u64,
+    pub last_activity_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+/// Details needed to emit a `control-state` release after idle expiry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseExpiry {
+    pub run_id: String,
+    pub conversation_id: String,
+    pub seq: u64,
 }
 
 /// Result of asking for the task lease. `seq` orders `control-state` events so
@@ -371,6 +394,7 @@ pub struct CuaController {
     active_tree: Mutex<Option<Arc<ProcessTree>>>,
     session: Mutex<Option<CuaSession>>,
     lease: Mutex<Option<ControlLeaseInfo>>,
+    lease_ttl: Duration,
     control_seq: AtomicU64,
     call_lock: Mutex<()>,
     sessions_started: AtomicU64,
@@ -383,12 +407,22 @@ pub struct CuaController {
 
 impl CuaController {
     pub fn new(resource_candidate: PathBuf) -> Self {
+        Self::with_lease_ttl(resource_candidate, DEFAULT_LEASE_IDLE_TTL)
+    }
+
+    pub fn with_lease_ttl(resource_candidate: PathBuf, lease_ttl: Duration) -> Self {
+        let lease_ttl = if lease_ttl.is_zero() {
+            DEFAULT_LEASE_IDLE_TTL
+        } else {
+            lease_ttl
+        };
         Self {
             driver: find_driver(&resource_candidate),
             suspended: Arc::new(AtomicBool::new(false)),
             active_tree: Mutex::new(None),
             session: Mutex::new(None),
             lease: Mutex::new(None),
+            lease_ttl,
             control_seq: AtomicU64::new(0),
             call_lock: Mutex::new(()),
             sessions_started: AtomicU64::new(0),
@@ -416,9 +450,44 @@ impl CuaController {
             .clone()
     }
 
+    /// Release an idle lease whose TTL has elapsed and tear down the
+    /// task-scoped driver session. Returns the owner information and ordering
+    /// sequence so callers can emit a `control-state` `active:false` event.
+    pub fn expire_idle_lease(&self) -> Option<LeaseExpiry> {
+        // Never expire while a desktop action is in flight: a long action is
+        // bounded by CALL_TIMEOUT and must not be torn down by a status read.
+        let Ok(_call_guard) = self.call_lock.try_lock() else {
+            return None;
+        };
+        let now = unix_now_ms();
+        let expired = {
+            let mut guard = self
+                .lease
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard
+                .as_ref()
+                .map(|lease| lease.expires_at_ms <= now)
+                .unwrap_or(false)
+            {
+                guard.take()
+            } else {
+                None
+            }
+        }?;
+        let seq = self.next_control_seq();
+        self.shutdown();
+        Some(LeaseExpiry {
+            run_id: expired.run_id,
+            conversation_id: expired.conversation_id,
+            seq,
+        })
+    }
+
     /// Acquire (or renew) the exclusive task-scoped desktop-control lease.
     /// Re-acquiring from the same run/conversation is idempotent and reports
     /// `newly_acquired = false` so the caller only announces the task once.
+    /// A lease whose idle TTL elapsed is discarded before deciding ownership.
     pub fn acquire_task_lease(
         &self,
         run_id: &str,
@@ -433,16 +502,35 @@ impl CuaController {
                     .to_string(),
             );
         }
+        let now = unix_now_ms();
+        let ttl_ms = self.lease_ttl.as_millis().max(1).min(u128::from(u64::MAX)) as u64;
         let mut guard = self
             .lease
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let expired_idle = guard
+            .as_ref()
+            .map(|lease| lease.expires_at_ms <= now)
+            .unwrap_or(false);
+        if expired_idle {
+            // Never tear down a session with an in-flight action; that action
+            // owns the call lock and is bounded by CALL_TIMEOUT.
+            if let Ok(_call_guard) = self.call_lock.try_lock() {
+                guard.take();
+                // Keep the ordering monotonic across the expired lease and the
+                // new grant while the session is torn down under the lock guard.
+                let _ = self.next_control_seq();
+                self.shutdown();
+            }
+        }
         if let Some(lease) = guard.as_mut() {
             if lease.run_id == run_id && lease.conversation_id == conversation_id {
                 lease.actions += 1;
+                lease.last_activity_ms = now;
+                lease.expires_at_ms = now.saturating_add(ttl_ms);
                 return Ok(LeaseOutcome {
                     newly_acquired: false,
-                    seq: self.current_control_seq(),
+                    seq: lease.lease_id,
                 });
             }
             return Err(format!(
@@ -450,12 +538,16 @@ impl CuaController {
                 lease.run_id
             ));
         }
+        let seq = self.next_control_seq();
         *guard = Some(ControlLeaseInfo {
             run_id: run_id.to_string(),
             conversation_id: conversation_id.to_string(),
             actions: 1,
+            lease_id: seq,
+            created_at_ms: now,
+            last_activity_ms: now,
+            expires_at_ms: now.saturating_add(ttl_ms),
         });
-        let seq = self.next_control_seq();
         Ok(LeaseOutcome {
             newly_acquired: true,
             seq,
@@ -524,11 +616,18 @@ impl CuaController {
     }
 
     pub fn status(&self) -> Value {
+        let _ = self.expire_idle_lease();
+        let now = unix_now_ms();
         let lease = self.lease().map(|lease| {
             json!({
                 "runId": lease.run_id,
                 "conversationId": lease.conversation_id,
                 "actions": lease.actions,
+                "leaseId": lease.lease_id,
+                "createdAtMs": lease.created_at_ms,
+                "lastActivityAtMs": lease.last_activity_ms,
+                "expiresAtMs": lease.expires_at_ms,
+                "expiresInMs": lease.expires_at_ms.saturating_sub(now),
             })
         });
         let last_call = self
@@ -1063,6 +1162,68 @@ mod tests {
             .acquire_task_lease("", "conv")
             .expect_err("empty run")
             .contains("active task"));
+    }
+
+    #[test]
+    fn idle_lease_expires_releases_owner_and_rotates_sequence() {
+        let controller = CuaController::with_lease_ttl(
+            PathBuf::from("missing-cua-driver.exe"),
+            Duration::from_millis(30),
+        );
+        let first = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("lease");
+        assert!(first.newly_acquired);
+        let info = controller.lease().expect("lease info");
+        assert_eq!(info.lease_id, first.seq);
+        assert_eq!(info.actions, 1);
+        assert!(info.expires_at_ms > info.last_activity_ms);
+        assert!(controller.status()["lease"]["leaseId"].as_u64().is_some());
+        assert!(controller.status()["lease"]["expiresInMs"].as_u64().is_some());
+
+        std::thread::sleep(Duration::from_millis(70));
+        let expired = controller.expire_idle_lease().expect("expired");
+        assert_eq!(expired.run_id, "run-a");
+        assert_eq!(expired.conversation_id, "conv-a");
+        assert!(expired.seq > first.seq);
+        assert!(controller.lease().is_none());
+        assert!(controller.status()["lease"].is_null());
+
+        let next = controller
+            .acquire_task_lease("run-b", "conv-b")
+            .expect("lease after expiry");
+        assert!(next.newly_acquired);
+        assert!(next.seq > expired.seq);
+    }
+
+    #[test]
+    fn lease_renewal_refreshes_idle_deadline_without_changing_lease_id() {
+        let controller = CuaController::with_lease_ttl(
+            PathBuf::from("missing-cua-driver.exe"),
+            Duration::from_millis(300),
+        );
+        let first = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("lease");
+        let before = controller.lease().expect("lease info");
+        std::thread::sleep(Duration::from_millis(50));
+        let renewed = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("renew");
+        assert!(!renewed.newly_acquired);
+        assert_eq!(renewed.seq, first.seq);
+        let after = controller.lease().expect("renewed info");
+        assert_eq!(after.lease_id, before.lease_id);
+        assert_eq!(after.actions, 2);
+        assert!(after.last_activity_ms >= before.last_activity_ms);
+        assert!(after.expires_at_ms > before.expires_at_ms);
+        // Still within the renewed window even though the original deadline
+        // would have elapsed by now.
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(controller.expire_idle_lease().is_none());
+        std::thread::sleep(Duration::from_millis(260));
+        assert!(controller.expire_idle_lease().is_some());
+        assert!(controller.lease().is_none());
     }
 
     #[test]

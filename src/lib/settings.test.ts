@@ -94,7 +94,16 @@ describe("settings bridge", () => {
       calls: 9,
       timeouts: 1,
       controlSeq: 14,
-      lease: { runId: "run-a", conversationId: "conv-a", actions: 3 },
+      lease: {
+        runId: "run-a",
+        conversationId: "conv-a",
+        actions: 3,
+        leaseId: 12,
+        createdAtMs: 1000,
+        lastActivityAtMs: 4000,
+        expiresAtMs: 94000,
+        expiresInMs: 90000,
+      },
       lastCall: { action: "click", ok: true, elapsedMs: 42 },
       lastError: {
         code: "timeout",

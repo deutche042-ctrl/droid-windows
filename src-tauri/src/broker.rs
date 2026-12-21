@@ -1303,7 +1303,22 @@ fn execute_desktop_control(context: &BrokerContext, args: &Value) -> Result<Vec<
     }
     // The control lease is task-scoped: the first desktop action announces the
     // whole task as controlling, further calls reuse the same lease without
-    // toggling the glow, and run end / Take Control releases it.
+    // toggling the glow, and run end / Take Control / idle expiry releases it.
+    if let Some(expired) = context.cua.expire_idle_lease() {
+        if let Some(app) = &context.app_handle {
+            let _ = app.emit(
+                "control-state",
+                json!({
+                    "active": false,
+                    "suspended": false,
+                    "expired": true,
+                    "runId": expired.run_id,
+                    "conversationId": expired.conversation_id,
+                    "seq": expired.seq,
+                }),
+            );
+        }
+    }
     let lease = context
         .cua
         .acquire_task_lease(&context.run_id, &context.conversation_id)?;
@@ -1318,6 +1333,7 @@ fn execute_desktop_control(context: &BrokerContext, args: &Value) -> Result<Vec<
                     "runId": context.run_id,
                     "conversationId": context.conversation_id,
                     "action": action,
+                    "leaseId": lease.seq,
                     "seq": lease.seq,
                 }),
             );

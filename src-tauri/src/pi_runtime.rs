@@ -574,10 +574,26 @@ impl PiRuntime {
 
     pub fn cua_status(&self) -> Value {
         let inner = self.lock();
+        let expired = inner.cua.expire_idle_lease();
+        let handle = inner.app_handle.clone();
         let mut status = inner.cua.status();
         if let Some(obj) = status.as_object_mut() {
             obj.insert("available".to_string(), Value::Bool(inner.cua.available()));
             obj.insert("suspended".to_string(), Value::Bool(inner.cua.suspended()));
+        }
+        drop(inner);
+        if let Some(expired) = expired {
+            emit_control_state(
+                &handle,
+                json!({
+                    "active": false,
+                    "suspended": false,
+                    "expired": true,
+                    "runId": expired.run_id,
+                    "conversationId": expired.conversation_id,
+                    "seq": expired.seq,
+                }),
+            );
         }
         status
     }
@@ -1352,6 +1368,20 @@ impl PiRuntime {
 
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
+            let expired_lease = self.lock().cua.expire_idle_lease();
+            if let Some(expired) = expired_lease {
+                emit_control_state(
+                    &handle,
+                    json!({
+                        "active": false,
+                        "suspended": false,
+                        "expired": true,
+                        "runId": expired.run_id,
+                        "conversationId": expired.conversation_id,
+                        "seq": expired.seq,
+                    }),
+                );
+            }
             if line.trim().is_empty() {
                 continue;
             }

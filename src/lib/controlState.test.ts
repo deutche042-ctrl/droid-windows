@@ -86,6 +86,62 @@ describe("control-state event reducer", () => {
     expect(nextControlSeq(5, {})).toBe(5);
   });
 
+  it("clears control when the owning lease expires but keeps another run's control", () => {
+    const active = applyControlStateEvent(initialControlState, {
+      active: true,
+      runId: "run-a",
+      conversationId: "conv-a",
+      seq: 10,
+    });
+    const otherExpired = applyControlStateEvent(active, {
+      active: false,
+      expired: true,
+      runId: "run-b",
+      conversationId: "conv-b",
+      seq: 11,
+    });
+    expect(otherExpired).toEqual(active);
+
+    const expired = applyControlStateEvent(active, {
+      active: false,
+      expired: true,
+      runId: "run-a",
+      conversationId: "conv-a",
+      seq: 12,
+    });
+    expect(expired).toEqual(initialControlState);
+  });
+
+  it("idle lease expiry clears the owning task and ignores a stale owner", () => {
+    const active = applyControlStateEvent(initialControlState, {
+      active: true,
+      runId: "run-a",
+      conversationId: "conv-a",
+      leaseId: 7,
+      seq: 7,
+    });
+    expect(active.active).toBe(true);
+
+    const stale = applyControlStateEvent(active, {
+      active: false,
+      expired: true,
+      runId: "run-old",
+      conversationId: "conv-old",
+      seq: 8,
+    });
+    expect(stale).toEqual(active);
+
+    const expired = applyControlStateEvent(active, {
+      active: false,
+      suspended: false,
+      expired: true,
+      runId: "run-a",
+      conversationId: "conv-a",
+      seq: 9,
+    });
+    expect(expired).toEqual(initialControlState);
+  });
+
   it("an unsequenced legacy event still updates state (without ordering protection)", () => {
     const active = applyControlStateEvent(initialControlState, {
       active: true,

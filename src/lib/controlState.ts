@@ -14,6 +14,8 @@ export interface ControlStateEvent {
   conversationId?: string | null;
   action?: string;
   foreground?: boolean;
+  leaseId?: number;
+  expired?: boolean;
   seq?: number;
 }
 

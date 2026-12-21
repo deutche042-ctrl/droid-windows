@@ -18,7 +18,16 @@ export interface CuaStatus {
   calls?: number;
   timeouts?: number;
   controlSeq?: number;
-  lease?: { runId: string; conversationId: string; actions: number } | null;
+  lease?: {
+    runId: string;
+    conversationId: string;
+    actions: number;
+    leaseId?: number;
+    createdAtMs?: number;
+    lastActivityAtMs?: number;
+    expiresAtMs?: number;
+    expiresInMs?: number;
+  } | null;
   lastCall?: { action: string; ok: boolean; elapsedMs: number } | null;
   lastError?: {
     code: string;

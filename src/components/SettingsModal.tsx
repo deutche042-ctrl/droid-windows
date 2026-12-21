@@ -493,7 +493,11 @@ export function SettingsModal({
                         </p>
                         {cua.lease && (
                           <p className="settings-hint">
-                            Task lease held by run {cua.lease.runId} ({cua.lease.actions} actions).
+                            Task lease held by run {cua.lease.runId} ({cua.lease.actions} actions
+                            {typeof cua.lease.expiresInMs === "number"
+                              ? `, expires in ${Math.max(1, Math.ceil(cua.lease.expiresInMs / 1000))}s`
+                              : ""}
+                            ).
                           </p>
                         )}
                         {cua.lastCall && (
