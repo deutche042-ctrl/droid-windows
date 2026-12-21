@@ -17,6 +17,10 @@ Outputs:
 Usage (development time only, requires Pillow for raster outputs):
     python scripts/generate-brand-icons.py
     python scripts/generate-brand-icons.py --check   # no Pillow needed
+
+``--check`` validates both the committed SVGs against the Android XML sources
+and the committed raster/ICO outputs (PNG signature and dimensions plus every
+ICO directory entry and its embedded payload) with the standard library.
 """
 from __future__ import annotations
 
@@ -356,6 +360,106 @@ def check_committed_svg() -> list[str]:
             problems.append(f"{SVG_LOGO.name}: eye cut-outs must use evenOdd fill")
         if f'viewBox="0 0 {logo.viewport_width:g} {logo.viewport_height:g}"' not in svg:
             problems.append(f"{SVG_LOGO.name}: wrong logo viewBox")
+    return problems
+
+
+# --------------------------------------------------------------------------
+# Raster and ICO validation (no Pillow; used by --check)
+# --------------------------------------------------------------------------
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+EXPECTED_PNG_SIZES = {
+    ICON_DIR / "icon.png": 1024,
+    PUBLIC_DIR / "droid-icon.png": 1024,
+    ICON_DIR / "128x128.png": 128,
+    ICON_DIR / "32x32.png": 32,
+}
+EXPECTED_ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
+def _png_dimensions(data: bytes) -> tuple[int, int] | None:
+    if len(data) < 24 or data[:8] != PNG_MAGIC or data[12:16] != b"IHDR":
+        return None
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return width, height
+
+
+def check_committed_rasters() -> list[str]:
+    problems: list[str] = []
+    raster_bytes: dict[Path, bytes] = {}
+
+    for path, expected_size in EXPECTED_PNG_SIZES.items():
+        if not path.exists():
+            problems.append(f"missing {path.relative_to(ROOT)}")
+            continue
+        data = path.read_bytes()
+        raster_bytes[path] = data
+        dims = _png_dimensions(data)
+        if dims is None:
+            problems.append(f"{path.relative_to(ROOT)}: not a valid PNG file")
+            continue
+        if dims != (expected_size, expected_size):
+            problems.append(
+                f"{path.relative_to(ROOT)}: expected {expected_size}x{expected_size}, got {dims[0]}x{dims[1]}"
+            )
+
+    icon_png = raster_bytes.get(ICON_DIR / "icon.png")
+    public_png = raster_bytes.get(PUBLIC_DIR / "droid-icon.png")
+    if icon_png is not None and public_png is not None and icon_png != public_png:
+        problems.append("public/droid-icon.png differs from src-tauri/icons/icon.png")
+
+    ico_path = ICON_DIR / "icon.ico"
+    rel_ico = ico_path.relative_to(ROOT)
+    if not ico_path.exists():
+        problems.append(f"missing {rel_ico}")
+    else:
+        data = ico_path.read_bytes()
+        if len(data) < 6 or data[:4] != b"\x00\x00\x01\x00":
+            problems.append(f"{rel_ico}: not a valid ICO header")
+        else:
+            count = int.from_bytes(data[4:6], "little")
+            entries: list[tuple[int, int, int, int]] = []
+            for index in range(count):
+                offset = 6 + index * 16
+                if offset + 16 > len(data):
+                    problems.append(f"{rel_ico}: truncated directory entry {index}")
+                    break
+                width = data[offset] or 256
+                height = data[offset + 1] or 256
+                size = int.from_bytes(data[offset + 8 : offset + 12], "little")
+                payload_offset = int.from_bytes(data[offset + 12 : offset + 16], "little")
+                entries.append((width, height, size, payload_offset))
+            actual_sizes = sorted({width for width, _h, _s, _o in entries if width == _h})
+            if tuple(actual_sizes) != EXPECTED_ICO_SIZES:
+                problems.append(
+                    f"{rel_ico}: expected sizes {list(EXPECTED_ICO_SIZES)}, got {actual_sizes}"
+                )
+            for width, height, size, payload_offset in entries:
+                if width != height:
+                    problems.append(f"{rel_ico}: non-square entry {width}x{height}")
+                if size <= 0 or payload_offset + size > len(data):
+                    problems.append(
+                        f"{rel_ico}: entry {width}x{height} extends past the end of the file"
+                    )
+                    continue
+                payload = data[payload_offset : payload_offset + size]
+                if payload[:8] == PNG_MAGIC:
+                    dims = _png_dimensions(payload)
+                    if dims != (width, height):
+                        problems.append(
+                            f"{rel_ico}: PNG entry {width}x{height} reports {dims}"
+                        )
+                elif len(payload) >= 8 and int.from_bytes(payload[:4], "little") == 40:
+                    # BITMAPINFOHEADER: biHeight includes the XOR and AND masks.
+                    dib_width = int.from_bytes(payload[4:8], "little")
+                    dib_height = abs(int.from_bytes(payload[8:12], "little")) // 2
+                    if (dib_width, dib_height) != (width, height):
+                        problems.append(
+                            f"{rel_ico}: bitmap entry {width}x{height} reports {dib_width}x{dib_height}"
+                        )
+                else:
+                    problems.append(f"{rel_ico}: entry {width}x{height} has an unknown payload")
     return problems
 
 
@@ -719,16 +823,20 @@ def render_launcher(size: int = 1024):
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="validate committed SVGs against Android XML")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="validate committed SVGs and raster/ICO outputs against the Android XML sources",
+    )
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.check:
-        problems = check_committed_svg()
+        problems = check_committed_svg() + check_committed_rasters()
         if problems:
             for problem in problems:
                 print(f"ERROR: {problem}", file=sys.stderr)
             return 1
-        print("Brand assets match the Android vector XML sources.")
+        print("Brand assets match the Android vector XML sources and raster/ICO outputs are valid.")
         return 0
 
     from PIL import Image  # imported lazily so --check works without Pillow
