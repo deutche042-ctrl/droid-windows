@@ -328,20 +328,17 @@ impl CuaSession {
             None => Err("The CUA driver session is closed.".to_string()),
         };
         if let Err(error) = write_result {
-            return Err(CuaCallError::fatal(
-                "dispatch",
-                "write",
-                self.decorate(error),
-            ));
+            let failure = CuaCallError::fatal("dispatch", "write", self.decorate(error));
+            self.close();
+            return Err(failure);
         }
         let response = match wait_for_response(&self.receiver, id, timeout) {
             Ok(response) => response,
             Err(error) => {
-                return Err(CuaCallError::fatal(
-                    "response",
-                    error.code,
-                    self.decorate(error.message),
-                ))
+                let failure =
+                    CuaCallError::fatal("response", error.code, self.decorate(error.message));
+                self.close();
+                return Err(failure);
             }
         };
         interpret_response(response)
