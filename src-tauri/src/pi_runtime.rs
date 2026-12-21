@@ -508,11 +508,7 @@ impl PiRuntime {
         self.lock().store.rename(id, title)
     }
 
-    pub fn set_conversation_pinned(
-        &self,
-        id: &str,
-        pinned: bool,
-    ) -> Result<Conversation, String> {
+    pub fn set_conversation_pinned(&self, id: &str, pinned: bool) -> Result<Conversation, String> {
         self.lock().store.set_pinned(id, pinned)
     }
 

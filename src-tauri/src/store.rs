@@ -872,11 +872,8 @@ mod tests {
         let restored = store.set_archived(&first, false).expect("unarchive");
         assert!(!restored.archived);
         let reloaded = Store::load(path);
-        assert_eq!(reloaded.get(&first).expect("first").archived, false);
-        assert_eq!(
-            reloaded.summary(&first).expect("summary").title,
-            "New chat"
-        );
+        assert!(!reloaded.get(&first).expect("first").archived);
+        assert_eq!(reloaded.summary(&first).expect("summary").title, "New chat");
         let _ = fs::remove_dir_all(root);
     }
 
