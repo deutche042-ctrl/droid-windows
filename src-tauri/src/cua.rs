@@ -228,8 +228,14 @@ fn run_mcp_call(
     args: &Value,
     tree: &ProcessTree,
 ) -> Result<Value, String> {
-    let stdin = child.stdin.take().ok_or("Could not open CUA driver stdin.")?;
-    let stdout = child.stdout.take().ok_or("Could not open CUA driver stdout.")?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or("Could not open CUA driver stdin.")?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or("Could not open CUA driver stdout.")?;
     let stderr = child.stderr.take();
     let mut writer = stdin;
     let (sender, receiver) = mpsc::channel::<String>();
@@ -410,7 +416,10 @@ mod tests {
             "verify_state",
             "health_report",
         ] {
-            assert!(ALLOWED_ACTIONS.contains(&allowed), "{allowed} should be allowed");
+            assert!(
+                ALLOWED_ACTIONS.contains(&allowed),
+                "{allowed} should be allowed"
+            );
         }
     }
 

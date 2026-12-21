@@ -1,7 +1,6 @@
 //! Small dependency-free encoding helpers for attachment data and safe file names.
 
-const ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     let bytes = input.trim().as_bytes();

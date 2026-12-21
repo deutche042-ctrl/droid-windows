@@ -727,10 +727,7 @@ mod tests {
 
         let keyless = pi_models_config(&config, false);
         assert_eq!(keyless["providers"][PI_PROVIDER_ID]["apiKey"], "droid");
-        assert_eq!(
-            pi_settings_config()["defaultTools"][0],
-            "droid_read_file"
-        );
+        assert_eq!(pi_settings_config()["defaultTools"][0], "droid_read_file");
         assert_eq!(
             entry["input"],
             json!(["text"]),

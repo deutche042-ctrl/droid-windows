@@ -111,9 +111,7 @@ impl ApprovalManager {
             return false;
         }
         let (lock, cvar) = &*slot;
-        let guard = lock
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let (guard, _) = cvar
             .wait_timeout_while(guard, APPROVAL_TIMEOUT, |value| value.is_none())
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -123,10 +121,7 @@ impl ApprovalManager {
             map.remove(&id);
         }
         if !approved {
-            let _ = app.emit(
-                "approval-settled",
-                json!({"id": id, "approved": false}),
-            );
+            let _ = app.emit("approval-settled", json!({"id": id, "approved": false}));
         }
         approved
     }
@@ -263,7 +258,10 @@ fn handle_connection(stream: &mut TcpStream, context: &Arc<BrokerContext>, token
             Ok(read) => {
                 buffer.extend_from_slice(&chunk[..read]);
                 if buffer.len() > MAX_REQUEST_BYTES + 8192 {
-                    let _ = write_response(stream, &json!({"ok": false, "error": "Request too large."}));
+                    let _ = write_response(
+                        stream,
+                        &json!({"ok": false, "error": "Request too large."}),
+                    );
                     return;
                 }
                 if let Some(index) = find_header_end(&buffer) {
@@ -271,7 +269,8 @@ fn handle_connection(stream: &mut TcpStream, context: &Arc<BrokerContext>, token
                     break;
                 }
                 if buffer.len() > 8192 {
-                    let _ = write_response(stream, &json!({"ok": false, "error": "Invalid request."}));
+                    let _ =
+                        write_response(stream, &json!({"ok": false, "error": "Invalid request."}));
                     return;
                 }
             }
@@ -299,11 +298,17 @@ fn handle_connection(stream: &mut TcpStream, context: &Arc<BrokerContext>, token
         }
     }
     if supplied_token != token {
-        let _ = write_response(stream, &json!({"ok": false, "error": "Unauthorized broker request."}));
+        let _ = write_response(
+            stream,
+            &json!({"ok": false, "error": "Unauthorized broker request."}),
+        );
         return;
     }
     if content_length == 0 || content_length > MAX_REQUEST_BYTES {
-        let _ = write_response(stream, &json!({"ok": false, "error": "Invalid request size."}));
+        let _ = write_response(
+            stream,
+            &json!({"ok": false, "error": "Invalid request size."}),
+        );
         return;
     }
     let body_start = header_end + 4;
@@ -315,14 +320,20 @@ fn handle_connection(stream: &mut TcpStream, context: &Arc<BrokerContext>, token
         }
     }
     if buffer.len() < body_start + content_length {
-        let _ = write_response(stream, &json!({"ok": false, "error": "Incomplete request body."}));
+        let _ = write_response(
+            stream,
+            &json!({"ok": false, "error": "Incomplete request body."}),
+        );
         return;
     }
     let body = &buffer[body_start..body_start + content_length];
     let request: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
         Err(_) => {
-            let _ = write_response(stream, &json!({"ok": false, "error": "Invalid JSON request."}));
+            let _ = write_response(
+                stream,
+                &json!({"ok": false, "error": "Invalid JSON request."}),
+            );
             return;
         }
     };
@@ -385,7 +396,11 @@ fn allowed_roots(context: &BrokerContext, settings: &AppSettings) -> Vec<PathBuf
             continue;
         }
         if let Ok(canonical) = fs::canonicalize(trimmed) {
-            if canonical.is_dir() && !roots.iter().any(|existing| path_key(existing) == path_key(&canonical)) {
+            if canonical.is_dir()
+                && !roots
+                    .iter()
+                    .any(|existing| path_key(existing) == path_key(&canonical))
+            {
                 roots.push(canonical);
             }
         }
@@ -428,7 +443,10 @@ fn resolve_path(
         .components()
         .any(|component| matches!(component, Component::ParentDir))
     {
-        return Err("Paths containing '..' are not allowed; use a path inside an authorized root.".to_string());
+        return Err(
+            "Paths containing '..' are not allowed; use a path inside an authorized root."
+                .to_string(),
+        );
     }
     let joined = if raw_path.is_absolute() {
         raw_path.to_path_buf()
@@ -436,14 +454,16 @@ fn resolve_path(
         workspace.join(raw_path)
     };
     if !allow_missing {
-        let canonical = fs::canonicalize(&joined).map_err(|_| "Path does not exist.".to_string())?;
+        let canonical =
+            fs::canonicalize(&joined).map_err(|_| "Path does not exist.".to_string())?;
         if !inside_roots(&canonical, roots) {
             return Err("Path is outside the authorized workspace roots.".to_string());
         }
         return Ok(canonical);
     }
     if joined.exists() {
-        let canonical = fs::canonicalize(&joined).map_err(|_| "Path could not be resolved.".to_string())?;
+        let canonical =
+            fs::canonicalize(&joined).map_err(|_| "Path could not be resolved.".to_string())?;
         if !inside_roots(&canonical, roots) {
             return Err("Path is outside the authorized workspace roots.".to_string());
         }
@@ -525,7 +545,8 @@ fn execute_read_file(context: &BrokerContext, args: &Value) -> Result<Vec<Value>
         None
     };
     if let Some(mime) = image_mime {
-        let metadata = fs::metadata(&path).map_err(|_| "Unable to inspect the image file.".to_string())?;
+        let metadata =
+            fs::metadata(&path).map_err(|_| "Unable to inspect the image file.".to_string())?;
         if metadata.len() > 4 * 1024 * 1024 {
             return Err("Image is too large to return inline (4 MB limit).".to_string());
         }
@@ -547,7 +568,10 @@ fn execute_read_file(context: &BrokerContext, args: &Value) -> Result<Vec<Value>
         bytes.truncate(MAX_READ_BYTES);
     }
     if bytes.contains(&0) {
-        return Err("Binary file cannot be returned as text; use PowerShell or an appropriate tool.".to_string());
+        return Err(
+            "Binary file cannot be returned as text; use PowerShell or an appropriate tool."
+                .to_string(),
+        );
     }
     let text = String::from_utf8_lossy(&bytes);
     let mut output = format!("File: {}\n", path.display());
@@ -585,8 +609,10 @@ fn execute_write_file(context: &BrokerContext, args: &Value) -> Result<Vec<Value
         )?;
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|_| "Unable to create the target directory.".to_string())?;
-        let canonical_parent = fs::canonicalize(parent).map_err(|_| "Unable to resolve the target directory.".to_string())?;
+        fs::create_dir_all(parent)
+            .map_err(|_| "Unable to create the target directory.".to_string())?;
+        let canonical_parent = fs::canonicalize(parent)
+            .map_err(|_| "Unable to resolve the target directory.".to_string())?;
         if !inside_roots(&canonical_parent, &roots) {
             return Err("Path is outside the authorized workspace roots.".to_string());
         }
@@ -629,7 +655,8 @@ fn execute_edit_file(context: &BrokerContext, args: &Value) -> Result<Vec<Value>
             json!({"path": path.display().to_string(), "old_text": old_text.chars().take(200).collect::<String>()}),
         )?;
     }
-    let current = fs::read_to_string(&path).map_err(|_| "Unable to read the file as text.".to_string())?;
+    let current =
+        fs::read_to_string(&path).map_err(|_| "Unable to read the file as text.".to_string())?;
     if !current.contains(old_text) {
         return Err("old_text was not found in the file.".to_string());
     }
@@ -657,7 +684,10 @@ fn execute_list_dir(context: &BrokerContext, args: &Value) -> Result<Vec<Value>,
     {
         let name = entry.file_name().to_string_lossy().to_string();
         let metadata = entry.metadata().ok();
-        let is_dir = metadata.as_ref().map(|value| value.is_dir()).unwrap_or(false);
+        let is_dir = metadata
+            .as_ref()
+            .map(|value| value.is_dir())
+            .unwrap_or(false);
         let size = metadata.as_ref().map(|value| value.len()).unwrap_or(0);
         entries.push((name, is_dir, size));
     }
@@ -714,7 +744,11 @@ fn execute_search_files(context: &BrokerContext, args: &Value) -> Result<Vec<Val
     if pattern.is_empty() {
         return Err("pattern is required.".to_string());
     }
-    let glob = args.get("glob").and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty());
+    let glob = args
+        .get("glob")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let raw = args.get("path").and_then(Value::as_str).unwrap_or(".");
     let root_path = resolve_path(raw, &context.workspace, &roots, false)?;
     if !root_path.is_dir() {
@@ -732,7 +766,10 @@ fn execute_search_files(context: &BrokerContext, args: &Value) -> Result<Vec<Val
         &mut visited,
         0,
     );
-    let mut output = format!("Search results for `{pattern}` ({} matches):\n", matches.len());
+    let mut output = format!(
+        "Search results for `{pattern}` ({} matches):\n",
+        matches.len()
+    );
     for line in matches {
         output.push_str(&line);
         output.push('\n');
@@ -765,7 +802,10 @@ fn search_directory(
         let lower = name.to_ascii_lowercase();
         let path = entry.path();
         if path.is_dir() {
-            if matches!(lower.as_str(), ".git" | "node_modules" | "target" | "dist" | ".venv") {
+            if matches!(
+                lower.as_str(),
+                ".git" | "node_modules" | "target" | "dist" | ".venv"
+            ) {
                 continue;
             }
             search_directory(&path, workspace, needle, glob, matches, visited, depth + 1);
@@ -789,7 +829,11 @@ fn search_directory(
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        let display = path.strip_prefix(workspace).unwrap_or(&path).display().to_string();
+        let display = path
+            .strip_prefix(workspace)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
         for (line_number, line) in text.lines().enumerate() {
             if line.to_ascii_lowercase().contains(needle) {
                 let snippet: String = line.trim().chars().take(300).collect();
@@ -870,7 +914,10 @@ fn execute_run_command(context: &BrokerContext, args: &Value) -> Result<Vec<Valu
         require_approval(
             context,
             "droid_run_command",
-            &format!("{reason}: {}", command.chars().take(240).collect::<String>()),
+            &format!(
+                "{reason}: {}",
+                command.chars().take(240).collect::<String>()
+            ),
             json!({"command": command, "cwd": context.workspace.display().to_string(), "risky": risky}),
         )?;
     }
@@ -990,7 +1037,9 @@ fn wait_with_timeout(
                     let _ = child.wait();
                     let _ = stdout_thread.join();
                     let _ = stderr_thread.join();
-                    return Err("Command timed out and the process tree was terminated.".to_string());
+                    return Err(
+                        "Command timed out and the process tree was terminated.".to_string()
+                    );
                 }
                 thread::sleep(Duration::from_millis(20));
             }
@@ -1055,7 +1104,10 @@ fn execute_launch_app(context: &BrokerContext, args: &Value) -> Result<Vec<Value
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_clear()
-        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .env(
+            "SystemRoot",
+            std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()),
+        )
         .env(
             "PATH",
             std::env::var_os("SystemRoot")
@@ -1120,7 +1172,11 @@ fn desktop_control_policy(action: &str, args: &Value) -> Result<DesktopCallPolic
         }
     }
     if action == "move_cursor" {
-        match args.get("scope").and_then(Value::as_str).unwrap_or("window") {
+        match args
+            .get("scope")
+            .and_then(Value::as_str)
+            .unwrap_or("window")
+        {
             "window" => {}
             "desktop" => {
                 return Err(
@@ -1139,7 +1195,13 @@ fn desktop_control_policy(action: &str, args: &Value) -> Result<DesktopCallPolic
         let serialized = serde_json::to_string(args)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        for blocked in ["win+", "alt+tab", "alt+f4", "ctrl+alt+del", "ctrl+shift+esc"] {
+        for blocked in [
+            "win+",
+            "alt+tab",
+            "alt+f4",
+            "ctrl+alt+del",
+            "ctrl+shift+esc",
+        ] {
             if serialized.contains(blocked) {
                 policy.always_approve = true;
                 break;
@@ -1157,10 +1219,7 @@ fn execute_desktop_control(context: &BrokerContext, args: &Value) -> Result<Vec<
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or("action is required")?;
-    let action_args = args
-        .get("args")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let action_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
     if !action_args.is_object() {
         return Err("args must be a JSON object.".to_string());
     }
@@ -1170,7 +1229,11 @@ fn execute_desktop_control(context: &BrokerContext, args: &Value) -> Result<Vec<
         // are visible in the approval prompt and never auto-retried.
         let label = format!(
             "Foreground desktop takeover: {action}{}",
-            if policy.foreground { " (user-visible)" } else { "" }
+            if policy.foreground {
+                " (user-visible)"
+            } else {
+                ""
+            }
         );
         require_approval(
             context,
@@ -1218,7 +1281,10 @@ pub fn prepare_attachment(
     };
     let bytes = decode_base64(data)?;
     if bytes.len() > 10 * 1024 * 1024 {
-        return Err(format!("Attachment {} exceeds the 10 MB limit.", attachment.name));
+        return Err(format!(
+            "Attachment {} exceeds the 10 MB limit.",
+            attachment.name
+        ));
     }
     stored.size = bytes.len() as u64;
     let mime = attachment.mime_type.clone().unwrap_or_default();
@@ -1259,7 +1325,9 @@ pub fn prepare_attachment(
     let upload_path = upload_dir.join(format!("{}-{}", attachment.id, safe_name));
     write_atomic(&upload_path, &bytes)?;
     let relative_workspace = format!("attachments/{}-{}", attachment.id, safe_name);
-    let workspace_file = workspace.join("attachments").join(format!("{}-{}", attachment.id, safe_name));
+    let workspace_file = workspace
+        .join("attachments")
+        .join(format!("{}-{}", attachment.id, safe_name));
     if let Some(parent) = workspace_file.parent() {
         fs::create_dir_all(parent)
             .map_err(|_| "Unable to create the workspace attachments directory.".to_string())?;
@@ -1275,9 +1343,7 @@ pub fn prepare_attachment(
         let short: String = text.chars().take(MAX_INLINE_TEXT_CHARS).collect();
         note.push_str(&format!(
             "\n--- BEGIN ATTACHMENT {} ---\n{}\n--- END ATTACHMENT {} ---",
-            attachment.name,
-            short,
-            attachment.name
+            attachment.name, short, attachment.name
         ));
     } else {
         note.push_str(" Use the workspace file tools or PowerShell to inspect this file.");
@@ -1345,7 +1411,10 @@ mod tests {
         assert!(stored.data_base64.is_none());
         assert!(image.is_some());
         assert!(note.is_none());
-        assert!(workspace.join("attachments").join("att-1-pixel.png").is_file());
+        assert!(workspace
+            .join("attachments")
+            .join("att-1-pixel.png")
+            .is_file());
         assert!(uploads.join("conv-1").join("att-1-pixel.png").is_file());
         let _ = fs::remove_dir_all(root);
     }
@@ -1382,11 +1451,7 @@ mod tests {
 
     #[test]
     fn desktop_control_policy_fails_closed_and_requires_approval_for_foreground() {
-        assert!(desktop_control_policy(
-            "click",
-            &json!({"target": {"kind": "desktop"}})
-        )
-        .is_err());
+        assert!(desktop_control_policy("click", &json!({"target": {"kind": "desktop"}})).is_err());
         assert!(desktop_control_policy("move_cursor", &json!({"scope": "desktop"})).is_err());
         assert!(desktop_control_policy("click", &json!({"delivery_mode": "auto"})).is_err());
 
@@ -1524,12 +1589,7 @@ mod tests {
         assert_eq!(denied.get("ok").and_then(Value::as_bool), Some(false));
         assert!(!workspace.join("blocked.txt").exists());
 
-        let read = post_broker(
-            handle.url(),
-            handle.token(),
-            "droid_list_dir",
-            json!({}),
-        );
+        let read = post_broker(handle.url(), handle.token(), "droid_list_dir", json!({}));
         assert_eq!(read.get("ok").and_then(Value::as_bool), Some(true));
         drop(handle);
         let _ = fs::remove_dir_all(root);

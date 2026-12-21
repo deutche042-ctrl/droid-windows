@@ -531,10 +531,7 @@ impl PiRuntime {
         let mut status = inner.cua.status();
         if let Some(obj) = status.as_object_mut() {
             obj.insert("available".to_string(), Value::Bool(inner.cua.available()));
-            obj.insert(
-                "suspended".to_string(),
-                Value::Bool(inner.cua.suspended()),
-            );
+            obj.insert("suspended".to_string(), Value::Bool(inner.cua.suspended()));
         }
         status
     }
@@ -556,7 +553,10 @@ impl PiRuntime {
         let app = inner.app_handle.clone();
         drop(inner);
         if let Some(app) = app {
-            let _ = app.emit("control-state", json!({"active": false, "suspended": false}));
+            let _ = app.emit(
+                "control-state",
+                json!({"active": false, "suspended": false}),
+            );
         }
         json!({"suspended": false})
     }

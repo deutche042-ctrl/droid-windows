@@ -394,13 +394,14 @@ describe("Droid desktop interface", () => {
     const fileInput = screen.getByLabelText("Choose files to attach");
     const file = new File(["hello"], "notes.txt", { type: "text/plain" });
     fireEvent.change(fileInput, { target: { files: [file] } });
-    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(await screen.findByText("notes.txt")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Remove notes.txt" }));
-    expect(screen.queryByText("notes.txt")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("notes.txt")).not.toBeInTheDocument());
 
     fireEvent.change(fileInput, { target: { files: [new File(["img"], "shot.png", { type: "image/png" })] } });
     fireEvent.change(screen.getByRole("textbox", { name: "Message Droid" }), { target: { value: "See attached" } });
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
     await waitFor(() => expect(state.sendCalls).toHaveLength(1));
@@ -421,7 +422,7 @@ describe("Droid desktop interface", () => {
     });
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
     fireEvent.change(textarea, { target: { value: "Keep this draft" } });
-    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(await screen.findByText("notes.txt")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -774,6 +775,7 @@ describe("Droid desktop interface", () => {
     });
     const textarea = screen.getByRole("textbox", { name: "Message Droid" });
     fireEvent.change(textarea, { target: { value: "Unaccepted draft" } });
+    expect(await screen.findByText("notes.txt")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(state.sendCalls).toHaveLength(1));
 
