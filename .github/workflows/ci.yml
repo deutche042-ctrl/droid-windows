@@ -21,7 +21,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, "product-recovery/**"]
   schedule:
     # Weekly dependency and security re-check against the default branch.
     - cron: "23 5 * * 1"

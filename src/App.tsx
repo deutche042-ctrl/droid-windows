@@ -1,15 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import type { UnlistenFn } from "@tauri-apps/api/event";
 import { ChatView } from "./components/ChatView";
-import { PlusIcon, RetryIcon, SidebarIcon } from "./components/Icons";
+import { PlusIcon, RetryIcon, SettingsIcon, SidebarIcon } from "./components/Icons";
 import { Sidebar } from "./components/Sidebar";
 import type { HostConnectionState } from "./components/Sidebar";
 import { ProviderSetup } from "./components/ProviderSetup";
+import { SettingsModal } from "./components/SettingsModal";
+import { ApprovalModal, type ApprovalRequest } from "./components/ApprovalModal";
 import { useChatController } from "./hooks/useChatController";
 import { useIsCompact } from "./hooks/useIsCompact";
 import { createDefaultChatService } from "./lib/chat/chatService";
 import type { ChatService } from "./lib/chat/types";
 import { checkHealth, formatIpcError, getAppInfo, logFrontendEvent } from "./lib/ipc";
 import type { FrontendLogLevel } from "./lib/ipc";
+import { getRuntimeStatus, type RuntimeStatus } from "./lib/providers";
+import {
+  DEFAULT_SETTINGS,
+  getSettings,
+  respondApproval,
+  resumeControl,
+  takeControl,
+  type AppSettings,
+} from "./lib/settings";
+import { setThemePreference } from "./lib/theme";
 
 function logSafely(level: FrontendLogLevel, event: string, message: string): void {
   try {
@@ -21,6 +35,10 @@ function logSafely(level: FrontendLogLevel, event: string, message: string): voi
   }
 }
 
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
 interface AppProps {
   /** Injected only by tests or an explicitly labelled development preview. */
   service?: ChatService;
@@ -30,16 +48,103 @@ export default function App({ service: injectedService }: AppProps = {}) {
   const isCompact = useIsCompact();
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const providerButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(() => !isCompact);
   const [hostState, setHostState] = useState<HostConnectionState>({ status: "connecting" });
   const [hostAttempt, setHostAttempt] = useState(0);
   const [providerOpen, setProviderOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
+  const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [controlActive, setControlActive] = useState(false);
+  const [controlSuspended, setControlSuspended] = useState(false);
   const [service] = useState<ChatService>(() => injectedService ?? createDefaultChatService());
   const controller = useChatController(service);
 
   useEffect(() => {
     setSidebarOpen(!isCompact);
   }, [isCompact]);
+
+  useEffect(() => {
+    let active = true;
+    getSettings()
+      .then((loaded) => {
+        if (!active) {
+          return;
+        }
+        setSettings(loaded);
+        setThemePreference(loaded.theme);
+      })
+      .catch(() => {
+        // Defaults apply when settings cannot be loaded.
+      });
+    getRuntimeStatus()
+      .then((status) => {
+        if (active) {
+          setRuntime(status);
+        }
+      })
+      .catch(() => {
+        // Runtime status is refreshed by Provider setup / Settings later.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return undefined;
+    }
+    let active = true;
+    const stops: UnlistenFn[] = [];
+    const register = async (): Promise<void> => {
+      try {
+        const stopApproval = await listen<ApprovalRequest>("approval-request", (event) => {
+          setApprovals((current) =>
+            current.some((item) => item.id === event.payload.id) ? current : [...current, event.payload],
+          );
+        });
+        if (!active) {
+          stopApproval();
+          return;
+        }
+        stops.push(stopApproval);
+        const stopApprovalSettled = await listen<{ id: string }>("approval-settled", (event) => {
+          setApprovals((current) => current.filter((item) => item.id !== event.payload.id));
+        });
+        if (!active) {
+          stopApprovalSettled();
+          return;
+        }
+        stops.push(stopApprovalSettled);
+        const stopControl = await listen<{ active?: boolean; suspended?: boolean }>("control-state", (event) => {
+          if (typeof event.payload.active === "boolean") {
+            setControlActive(event.payload.active);
+          }
+          if (typeof event.payload.suspended === "boolean") {
+            setControlSuspended(event.payload.suspended);
+          }
+        });
+        if (!active) {
+          stopControl();
+          return;
+        }
+        stops.push(stopControl);
+      } catch {
+        // Event bridge unavailable; host calls still work without live notifications.
+      }
+    };
+    void register();
+    return () => {
+      active = false;
+      for (const stop of stops) {
+        stop();
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -108,6 +213,46 @@ export default function App({ service: injectedService }: AppProps = {}) {
     }
   };
 
+  const handleApproval = useCallback(
+    (approved: boolean): void => {
+      const current = approvals[0];
+      if (current === undefined) {
+        return;
+      }
+      setApprovalBusy(true);
+      respondApproval(current.id, approved)
+        .catch(() => {
+          // Approval may already be settled by timeout.
+        })
+        .finally(() => {
+          setApprovals((queue) => queue.filter((item) => item.id !== current.id));
+          setApprovalBusy(false);
+        });
+    },
+    [approvals],
+  );
+
+  const handleTakeControl = useCallback((): void => {
+    void takeControl()
+      .then(() => {
+        setControlSuspended(true);
+        setControlActive(false);
+      })
+      .catch(() => {
+        // Host unavailable; state remains unchanged.
+      });
+  }, []);
+
+  const handleResumeControl = useCallback((): void => {
+    void resumeControl()
+      .then(() => {
+        setControlSuspended(false);
+      })
+      .catch(() => {
+        // Host unavailable; state remains unchanged.
+      });
+  }, []);
+
   const title = useMemo(() => {
     return controller.conversation?.title ?? "Droid";
   }, [controller.conversation]);
@@ -118,9 +263,16 @@ export default function App({ service: injectedService }: AppProps = {}) {
       ? `${hostState.appInfo.name} ${hostState.appInfo.version} · ${hostState.appInfo.platform}`
       : "Droid for Windows";
   const sidebarOpenClass = sidebarOpen ? "sidebar--open" : "";
+  const layoutClass = [
+    "app-layout",
+    controlActive && !controlSuspended ? "app-layout--control-active" : "",
+    controlSuspended ? "app-layout--control-suspended" : "",
+  ]
+    .filter((value) => value.length > 0)
+    .join(" ");
 
   return (
-    <div className="app-layout">
+    <div className={layoutClass}>
       <a className="skip-link" href="#main-content">
         Skip to chat
       </a>
@@ -139,7 +291,9 @@ export default function App({ service: injectedService }: AppProps = {}) {
         onNewConversation={handleNewConversation}
         onRetryConversations={() => void controller.loadConversations()}
         onOpenProvider={() => setProviderOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
         providerButtonRef={providerButtonRef}
+        settingsButtonRef={settingsButtonRef}
         hostState={hostState}
         openerRef={menuButtonRef}
       />
@@ -147,6 +301,24 @@ export default function App({ service: injectedService }: AppProps = {}) {
         open={providerOpen}
         onClose={() => setProviderOpen(false)}
         returnFocusRef={providerButtonRef}
+      />
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(saved) => {
+          setSettings(saved);
+          setThemePreference(saved.theme);
+        }}
+        onOpenProvider={() => setProviderOpen(true)}
+        runtime={runtime}
+        health={hostState.status === "ready" ? hostState.health : null}
+        returnFocusRef={settingsButtonRef}
+      />
+      <ApprovalModal
+        request={approvals[0] ?? null}
+        busy={approvalBusy}
+        onApprove={() => handleApproval(true)}
+        onDeny={() => handleApproval(false)}
       />
       <div className={sidebarOpenClass.length > 0 ? "app-main-column app-main-column--sidebar-open" : "app-main-column"}>
         <header className="topbar">
@@ -166,11 +338,30 @@ export default function App({ service: injectedService }: AppProps = {}) {
             <p className="topbar__subtitle">{subtitle}</p>
           </div>
           <div className="topbar__actions">
+            {controlSuspended && (
+              <button type="button" className="secondary-button control-button" onClick={handleResumeControl}>
+                Return control
+              </button>
+            )}
+            {controlActive && !controlSuspended && (
+              <button type="button" className="control-button control-button--take" onClick={handleTakeControl}>
+                <span className="control-button__dot" aria-hidden="true" />
+                Take Control
+              </button>
+            )}
             {controller.running && (
               <span className="working-chip" role="status">
                 Working…
               </span>
             )}
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="Open settings"
+              onClick={() => setSettingsOpen(true)}
+            >
+              <SettingsIcon size={19} />
+            </button>
             <button type="button" className="icon-button topbar__new" aria-label="New chat" onClick={handleNewConversation}>
               <PlusIcon size={20} />
             </button>
@@ -203,6 +394,7 @@ export default function App({ service: injectedService }: AppProps = {}) {
               runtimeKind={service.kind}
               running={controller.running}
               sending={controller.sending}
+              toolActivity={controller.toolActivity}
               sendError={controller.sendError}
               retryableMessageIds={controller.retryableMessageIds}
               onSend={controller.sendMessage}

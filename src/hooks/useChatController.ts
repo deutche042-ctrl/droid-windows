@@ -36,6 +36,7 @@ export interface ChatController {
   conversationError: string | null;
   sending: boolean;
   running: boolean;
+  toolActivity: { name: string; description: string } | null;
   sendError: string | null;
   retryableMessageIds: string[];
   loadConversations: () => Promise<void>;
@@ -113,6 +114,7 @@ export function useChatController(service: ChatService): ChatController {
   const [conversationError, setConversationError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [running, setRunning] = useState(false);
+  const [toolActivity, setToolActivity] = useState<{ name: string; description: string } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [failures, setFailures] = useState<Record<string, SendFailure>>({});
 
@@ -331,6 +333,7 @@ export function useChatController(service: ChatService): ChatController {
       activeRunRef.current = run;
       setSending(true);
       setRunning(true);
+      setToolActivity(null);
       sendingRef.current = true;
       runningRef.current = true;
       setSendError(null);
@@ -371,6 +374,18 @@ export function useChatController(service: ChatService): ChatController {
             acknowledge({ ok: true });
           }
         },
+        onTool: (tool) => {
+          if (run.cancelled) {
+            return;
+          }
+          if (mountedRef.current) {
+            setToolActivity(tool);
+          }
+          if (!run.accepted) {
+            run.accepted = true;
+            acknowledge({ ok: true });
+          }
+        },
         onError: (message) => {
           if (run.cancelled) {
             return;
@@ -393,6 +408,7 @@ export function useChatController(service: ChatService): ChatController {
           if (mountedRef.current) {
             setSending(false);
             setRunning(false);
+            setToolActivity(null);
             sendingRef.current = false;
             runningRef.current = false;
           }
@@ -410,6 +426,7 @@ export function useChatController(service: ChatService): ChatController {
           if (mountedRef.current) {
             setSending(false);
             setRunning(false);
+            setToolActivity(null);
             sendingRef.current = false;
             runningRef.current = false;
             registerFailure({
@@ -441,6 +458,7 @@ export function useChatController(service: ChatService): ChatController {
           if (mountedRef.current) {
             setSending(false);
             setRunning(false);
+            setToolActivity(null);
             sendingRef.current = false;
             runningRef.current = false;
           }
@@ -603,6 +621,7 @@ export function useChatController(service: ChatService): ChatController {
     }
     setSending(false);
     setRunning(false);
+    setToolActivity(null);
     sendingRef.current = false;
     runningRef.current = false;
     setConversation((previous) => {
@@ -632,6 +651,7 @@ export function useChatController(service: ChatService): ChatController {
     conversationError,
     sending,
     running,
+    toolActivity,
     sendError,
     retryableMessageIds: Object.keys(failures),
     loadConversations,

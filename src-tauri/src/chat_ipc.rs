@@ -7,6 +7,7 @@ use tauri::State;
 
 use crate::pi_runtime::{PiRuntime, RuntimeStatus};
 use crate::provider::{ProviderConfig, ProviderModel, ProviderView};
+use crate::settings::AppSettings;
 use crate::store::{Conversation, ConversationSummary, SendMessageInput, SendMessageResponse};
 
 #[tauri::command]
@@ -89,4 +90,37 @@ pub async fn provider_test(
     tauri::async_runtime::spawn_blocking(move || runtime.test_provider(&config, api_key))
         .await
         .map_err(|_| "Provider test failed.".to_string())?
+}
+
+#[tauri::command]
+pub fn settings_get(runtime: State<'_, PiRuntime>) -> AppSettings {
+    runtime.settings()
+}
+
+#[tauri::command]
+pub fn settings_save(
+    runtime: State<'_, PiRuntime>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    runtime.save_settings(settings)
+}
+
+#[tauri::command]
+pub fn approval_respond(runtime: State<'_, PiRuntime>, id: String, approved: bool) -> bool {
+    runtime.approval_respond(&id, approved)
+}
+
+#[tauri::command]
+pub fn cua_status(runtime: State<'_, PiRuntime>) -> serde_json::Value {
+    runtime.cua_status()
+}
+
+#[tauri::command]
+pub fn cua_take_control(runtime: State<'_, PiRuntime>) -> serde_json::Value {
+    runtime.cua_take_control()
+}
+
+#[tauri::command]
+pub fn cua_resume(runtime: State<'_, PiRuntime>) -> serde_json::Value {
+    runtime.cua_resume()
 }

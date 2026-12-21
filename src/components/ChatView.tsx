@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { DragEvent as ReactDragEvent, ReactNode } from "react";
 import { Composer } from "./Composer";
-import { DashMark } from "./DashMark";
+import { Dash } from "./Dash";
 import { ArrowDownIcon, CloseIcon, RetryIcon } from "./Icons";
 import { MessageItem } from "./MessageItem";
 import type { ChatAttachment, ChatMessage, ChatService, Conversation, SendResult } from "../lib/chat/types";
@@ -15,6 +15,7 @@ interface ChatViewProps {
   runtimeKind: ChatService["kind"];
   running: boolean;
   sending: boolean;
+  toolActivity?: { name: string; description: string } | null;
   sendError: string | null;
   retryableMessageIds: string[];
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
@@ -26,8 +27,9 @@ interface ChatViewProps {
 
 const STARTER_PROMPTS = [
   "Summarize a document for me",
+  "Open Notepad and type a short note",
   "Help me plan a task",
-  "Write a quick reply",
+  "Inspect this folder and summarize the files",
 ];
 
 function EmptyChat({
@@ -39,18 +41,25 @@ function EmptyChat({
 }) {
   return (
     <div className="empty-chat">
-      <DashMark size={56} className="dash-mark--large" />
-      <h2 className="empty-chat__title">Hi, I&apos;m Droid.</h2>
+      <div className="empty-chat__hero">
+        <Dash size={132} feel="happy" interactive label="Dash, the Droid mascot" />
+        <div className="speech-bubble">
+          <h2 className="empty-chat__title">Hi, I&apos;m Droid.</h2>
+        </div>
+      </div>
       <p className="empty-chat__copy">
         {runtimeKind === "unavailable"
-          ? "Your conversations will appear here once the Droid runtime is connected. The interface is ready for Phase 3."
-          : "Pick up where you left off or start a new conversation from the sidebar."}
+          ? "Connect to the Droid host to start a conversation."
+          : "Ask me to read or edit files, run commands, open apps, or get things done on your desktop."}
       </p>
       <div className="starter-list" aria-label="Try saying">
         <h3 className="starter-list__heading">Try saying</h3>
         {STARTER_PROMPTS.map((prompt) => (
           <button key={prompt} type="button" className="starter-card" onClick={() => void onSend(prompt, [])}>
-            {prompt}
+            <span className="starter-card__spark" aria-hidden="true">
+              ✦
+            </span>
+            <span>{prompt}</span>
           </button>
         ))}
       </div>
@@ -78,6 +87,7 @@ export function ChatView({
   runtimeKind,
   running,
   sending,
+  toolActivity = null,
   sendError,
   retryableMessageIds,
   onSend,
@@ -90,6 +100,8 @@ export function ChatView({
   const innerRef = useRef<HTMLDivElement>(null);
   const followingRef = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  const [dragDepth, setDragDepth] = useState(0);
+  const [droppedFiles, setDroppedFiles] = useState<File[] | undefined>(undefined);
   const messageCount = conversation?.messages.length ?? 0;
   const contentLength =
     conversation?.messages.reduce((total, message) => total + message.text.length, 0) ?? 0;
@@ -156,13 +168,44 @@ export function ChatView({
     setShowJump(false);
   };
 
+  const handleDragEnter = (event: ReactDragEvent<HTMLElement>): void => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      setDragDepth((current) => current + 1);
+    }
+  };
+  const handleDragOver = (event: ReactDragEvent<HTMLElement>): void => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+    }
+  };
+  const handleDragLeave = (event: ReactDragEvent<HTMLElement>): void => {
+    if (event.dataTransfer.types.includes("Files")) {
+      event.preventDefault();
+      setDragDepth((current) => Math.max(0, current - 1));
+    }
+  };
+  const handleDrop = (event: ReactDragEvent<HTMLElement>): void => {
+    if (!event.dataTransfer.types.includes("Files")) {
+      return;
+    }
+    event.preventDefault();
+    setDragDepth(0);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length > 0) {
+      setDroppedFiles(files);
+    }
+  };
+
   let content: ReactNode;
   if (selectedConversationId === null) {
     content = <EmptyChat runtimeKind={runtimeKind} onSend={onSend} />;
   } else if (conversationState === "loading") {
     content = (
       <div className="chat-state" role="status">
-        Loading conversation…
+        <span className="shell-spinner" aria-hidden="true" />
+        <span>Loading conversation…</span>
       </div>
     );
   } else if (conversationState === "error") {
@@ -180,7 +223,7 @@ export function ChatView({
   } else if (conversation.messages.length === 0) {
     content = (
       <div className="empty-conversation">
-        <DashMark size={40} />
+        <Dash size={84} feel="idle" interactive />
         <h2 className="empty-chat__title">Start a conversation</h2>
         <p className="empty-chat__copy">Send a message below and Droid will respond here.</p>
       </div>
@@ -201,16 +244,36 @@ export function ChatView({
               }
             />
           ))}
+          {running && (
+            <div className="activity-row" role="status" aria-live="polite">
+              <Dash size={52} feel={toolActivity !== null ? "working" : "thinking"} />
+              <div className="activity-row__body">
+                <span className="activity-row__label">
+                  {toolActivity !== null ? toolActivity.name : "Droid is working…"}
+                </span>
+                {toolActivity !== null && toolActivity.description.length > 0 && (
+                  <span className="activity-row__detail">{toolActivity.description}</span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
   }
 
   return (
-    <section className="chat-view" aria-label="Chat">
+    <section
+      className={dragDepth > 0 ? "chat-view chat-view--dragging" : "chat-view"}
+      aria-label="Chat"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       {runtimeKind === "unavailable" && (
         <div className="runtime-banner runtime-banner--unavailable" role="note">
-          Chat runtime not connected yet — live conversations and replies arrive in Phase 3.
+          Chat runtime not connected yet — configure the host connection to start chatting.
         </div>
       )}
       {runtimeKind === "preview" && (
@@ -233,7 +296,25 @@ export function ChatView({
           </button>
         </div>
       )}
-      <Composer onSend={onSend} onCancel={onCancel} running={running} sending={sending} />
+      {dragDepth > 0 && (
+        <div className="drag-overlay" aria-hidden="true">
+          <div className="drag-overlay__card">
+            <div className="drag-overlay__icon">
+              <Dash size={64} feel="excited" />
+            </div>
+            <strong>Drop files on Droid</strong>
+            <span>Images and documents will be attached to your message</span>
+          </div>
+        </div>
+      )}
+      <Composer
+        onSend={onSend}
+        onCancel={onCancel}
+        running={running}
+        sending={sending}
+        droppedFiles={droppedFiles}
+        onDroppedFilesConsumed={() => setDroppedFiles(undefined)}
+      />
     </section>
   );
 }

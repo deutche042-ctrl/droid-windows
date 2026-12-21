@@ -17,14 +17,17 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::broker::{self, ApprovalManager, BrokerHandle};
+use crate::cua::CuaController;
 use crate::logging;
 use crate::process_tree::ProcessTree;
 use crate::provider::{
     self, ProviderConfig, ProviderModel, ProviderRecord, ProviderStore, ProviderView,
 };
+use crate::settings::{AppSettings, SettingsStore};
 use crate::store::{
-    self, ChatMessage, Conversation, ConversationSummary, SendMessageInput, SendMessageResponse,
-    SessionStore, Store,
+    self, ChatAttachment, ChatMessage, Conversation, ConversationSummary, SendMessageInput,
+    SendMessageResponse, SessionStore, Store,
 };
 
 const MAX_MESSAGE_CHARS: usize = 200_000;
@@ -58,6 +61,10 @@ pub struct RuntimePaths {
     provider_config: PathBuf,
     provider_secret: PathBuf,
     system_brief: PathBuf,
+    uploads_root: PathBuf,
+    settings_file: PathBuf,
+    broker_extension: PathBuf,
+    cua_driver: PathBuf,
 }
 
 impl RuntimePaths {
@@ -84,6 +91,14 @@ impl RuntimePaths {
             provider_config: droid.join("providers").join("provider.json"),
             provider_secret: droid.join("secrets").join("provider.bin"),
             system_brief: agent_root.join("droid").join("system.md"),
+            uploads_root: droid.join("data").join("uploads"),
+            settings_file: droid.join("data").join("settings.json"),
+            broker_extension: resources_root.join("adapter").join("droid-broker.ts"),
+            cua_driver: resources_root
+                .parent()
+                .unwrap_or(resources_root)
+                .join("cua-driver")
+                .join("cua-driver.exe"),
         }
     }
 
@@ -101,6 +116,7 @@ impl RuntimePaths {
             self.provider_secret
                 .parent()
                 .unwrap_or_else(|| Path::new(".")),
+            self.uploads_root.as_path(),
         ] {
             fs::create_dir_all(dir)
                 .map_err(|_| format!("Unable to create Droid data directory {}", dir.display()))?;
@@ -135,6 +151,7 @@ struct ActiveRun {
     cancelled: Arc<AtomicBool>,
     control: RunControl,
     run_dir: PathBuf,
+    broker: Option<BrokerHandle>,
 }
 
 struct Inner {
@@ -145,6 +162,10 @@ struct Inner {
     provider_store: ProviderStore,
     provider: Option<ProviderRecord>,
     load_errors: Vec<String>,
+    settings_store: SettingsStore,
+    settings: Arc<Mutex<AppSettings>>,
+    approvals: Arc<ApprovalManager>,
+    cua: Arc<CuaController>,
     active: Option<ActiveRun>,
     app_handle: Option<AppHandle>,
 }
@@ -161,7 +182,9 @@ fn compute_status(
 ) -> RuntimeStatus {
     let node_available = paths.node_exe.is_file();
     let pi_available = paths.pi_cli.is_file();
-    let adapter_available = paths.adapter_js.is_file() && paths.provider_js.is_file();
+    let adapter_available = paths.adapter_js.is_file()
+        && paths.provider_js.is_file()
+        && paths.broker_extension.is_file();
     let provider_configured = provider
         .map(|record| {
             let origin_ok = !has_key
@@ -420,6 +443,10 @@ impl PiRuntime {
         }
         let store = Store::load(paths.conversations_file.clone());
         let sessions = SessionStore::load(paths.sessions_file.clone());
+        let settings_store = SettingsStore::new(paths.settings_file.clone());
+        let settings = Arc::new(Mutex::new(settings_store.load()));
+        let approvals = Arc::new(ApprovalManager::new());
+        let cua = Arc::new(CuaController::new(paths.cua_driver.clone()));
         let mut inner = Inner {
             paths,
             status: RuntimeStatus {
@@ -436,6 +463,10 @@ impl PiRuntime {
             provider_store,
             provider,
             load_errors,
+            settings_store,
+            settings,
+            approvals,
+            cua,
             active: None,
             app_handle,
         };
@@ -471,6 +502,63 @@ impl PiRuntime {
         let mut inner = self.lock();
         let id = Store::new_conversation_id();
         inner.store.create(id)
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.lock()
+            .settings
+            .lock()
+            .map(|settings| settings.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+        let mut inner = self.lock();
+        inner.settings_store.save(&settings)?;
+        if let Ok(mut shared) = inner.settings.lock() {
+            *shared = settings.clone();
+        }
+        Ok(settings)
+    }
+
+    pub fn approval_respond(&self, id: &str, approved: bool) -> bool {
+        let approvals = self.lock().approvals.clone();
+        approvals.respond(id, approved)
+    }
+
+    pub fn cua_status(&self) -> Value {
+        let inner = self.lock();
+        let mut status = inner.cua.status();
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("available".to_string(), Value::Bool(inner.cua.available()));
+            obj.insert(
+                "suspended".to_string(),
+                Value::Bool(inner.cua.suspended()),
+            );
+        }
+        status
+    }
+
+    pub fn cua_take_control(&self) -> Value {
+        let inner = self.lock();
+        inner.cua.take_control();
+        let app = inner.app_handle.clone();
+        drop(inner);
+        if let Some(app) = app {
+            let _ = app.emit("control-state", json!({"active": false, "suspended": true}));
+        }
+        json!({"suspended": true})
+    }
+
+    pub fn cua_resume(&self) -> Value {
+        let inner = self.lock();
+        inner.cua.resume();
+        let app = inner.app_handle.clone();
+        drop(inner);
+        if let Some(app) = app {
+            let _ = app.emit("control-state", json!({"active": false, "suspended": false}));
+        }
+        json!({"suspended": false})
     }
 
     pub fn provider_view(&self) -> ProviderView {
@@ -758,6 +846,70 @@ impl PiRuntime {
                 .to_string());
         }
         let session_id = inner.sessions.get_or_create(&input.conversation_id)?;
+        let workspace = inner
+            .paths
+            .workspace_root
+            .join(sanitize_dir_component(&input.conversation_id));
+        fs::create_dir_all(&workspace)
+            .map_err(|_| "Unable to create the chat workspace.".to_string())?;
+        let selected_image_support = config
+            .models
+            .iter()
+            .find(|model| model.id.trim() == config.model.trim())
+            .and_then(|model| model.image);
+        let include_attachment_text = inner
+            .settings
+            .lock()
+            .map(|settings| settings.include_attachment_text)
+            .unwrap_or(true);
+        let mut stored_attachments: Vec<ChatAttachment> = Vec::new();
+        let mut prompt_images: Vec<Value> = Vec::new();
+        let mut attachment_notes: Vec<String> = Vec::new();
+        let mut total_attachment_bytes = 0u64;
+        for attachment in &input.attachments {
+            let is_image = attachment.kind == "image"
+                || attachment
+                    .mime_type
+                    .as_deref()
+                    .map(|mime| mime.starts_with("image/"))
+                    .unwrap_or(false);
+            if is_image && selected_image_support != Some(true) {
+                return Err(
+                    "The selected model is not confirmed to support image input. Enable image input in Provider setup or remove the image attachment."
+                        .to_string(),
+                );
+            }
+            if attachment.data_base64.is_none() {
+                attachment_notes.push(format!(
+                    "Attached file \"{}\" ({} bytes).",
+                    attachment.name, attachment.size
+                ));
+            }
+            let (stored, image, note) = broker::prepare_attachment(
+                attachment,
+                &input.conversation_id,
+                &workspace,
+                &inner.paths.uploads_root,
+                include_attachment_text,
+            )?;
+            total_attachment_bytes = total_attachment_bytes.saturating_add(stored.size);
+            if total_attachment_bytes > 25 * 1024 * 1024 {
+                return Err("Total attachment size exceeds the 25 MB limit.".to_string());
+            }
+            if let Some(image) = image {
+                prompt_images.push(image);
+            }
+            if let Some(note) = note {
+                attachment_notes.push(note);
+            }
+            stored_attachments.push(stored);
+        }
+        if !prompt_images.is_empty() {
+            attachment_notes.push(format!(
+                "{} image attachment(s) are included with this message as real image content; analyze them rather than guessing.",
+                prompt_images.len()
+            ));
+        }
 
         let run_id = store::new_run_id();
         let user_message_id = store::new_message_id("user");
@@ -769,10 +921,10 @@ impl PiRuntime {
             text: text.clone(),
             created_at: store::now_iso(),
             status: "complete".to_string(),
-            attachments: if input.attachments.is_empty() {
+            attachments: if stored_attachments.is_empty() {
                 None
             } else {
-                Some(input.attachments.clone())
+                Some(stored_attachments)
             },
             error: None,
         };
@@ -794,10 +946,6 @@ impl PiRuntime {
             .paths
             .runs_dir
             .join(format!("{}-{}", std::process::id(), run_id));
-        let workspace = inner
-            .paths
-            .workspace_root
-            .join(sanitize_dir_component(&input.conversation_id));
         let setup_result = (|| -> Result<(), String> {
             fs::create_dir_all(&run_dir)
                 .map_err(|_| "Unable to create the Pi run directory.".to_string())?;
@@ -812,7 +960,7 @@ impl PiRuntime {
             fs::write(run_dir.join("settings.json"), settings)
                 .map_err(|_| "Unable to write Pi settings.".to_string())?;
             let brief = fs::read_to_string(&inner.paths.system_brief).unwrap_or_else(|_| {
-                "You are Droid, a helpful desktop assistant running on Windows.".to_string()
+                "You are Droid, a helpful desktop assistant running on Windows. Use the droid_* tools to read, create or edit files, search, run PowerShell commands, launch apps or control the desktop. Do not merely print commands or code as text when the user asked you to perform an action: execute the action with the appropriate tool and report what actually happened. Ask for approval when the broker requires it. Never expose provider API keys or secrets.".to_string()
             });
             fs::write(run_dir.join("AGENTS.md"), brief)
                 .map_err(|_| "Unable to write Pi instructions.".to_string())?;
@@ -829,6 +977,29 @@ impl PiRuntime {
             );
             return Err(error);
         }
+
+        let broker = match broker::start_broker(
+            workspace.clone(),
+            inner.settings.clone(),
+            inner.approvals.clone(),
+            inner.cua.clone(),
+            inner.app_handle.clone(),
+            run_id.clone(),
+            input.conversation_id.clone(),
+        ) {
+            Ok(handle) => handle,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&run_dir);
+                drop(inner);
+                self.finalize_early_error(
+                    &run_id,
+                    &input.conversation_id,
+                    &assistant_message_id,
+                    &error,
+                );
+                return Err(error);
+            }
+        };
 
         let node_exe = inner.paths.node_exe.clone();
         let pi_cli = inner.paths.pi_cli.clone();
@@ -854,7 +1025,14 @@ impl PiRuntime {
             .env("PI_OFFLINE", "1")
             .env("PI_SKIP_VERSION_CHECK", "1")
             .env("PI_SELF_UPDATE_COMMAND", "droid-update-disabled")
+            .env("DROID_BROKER_URL", broker.url())
+            .env("DROID_BROKER_TOKEN", broker.token())
             .env_remove("DROID_PROVIDER_API_KEY");
+        if inner.paths.broker_extension.is_file() {
+            command
+                .arg("--broker-extension")
+                .arg(&inner.paths.broker_extension);
+        }
         if let Some(key) = api_key.filter(|value| !value.is_empty()) {
             command.env("DROID_PROVIDER_API_KEY", key);
         }
@@ -871,6 +1049,7 @@ impl PiRuntime {
             Ok(tree) => tree,
             Err(error) => {
                 let _ = fs::remove_dir_all(&run_dir);
+                drop(broker);
                 drop(inner);
                 self.finalize_early_error(
                     &run_id,
@@ -886,6 +1065,7 @@ impl PiRuntime {
             Err(_) => {
                 let _ = fs::remove_dir_all(&run_dir);
                 let error = "Could not start the Pi runtime adapter.".to_string();
+                drop(broker);
                 drop(inner);
                 self.finalize_early_error(
                     &run_id,
@@ -900,6 +1080,7 @@ impl PiRuntime {
             let _ = child.kill();
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -915,6 +1096,7 @@ impl PiRuntime {
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
             let error = "Could not open the Pi runtime prompt channel.".to_string();
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -930,6 +1112,7 @@ impl PiRuntime {
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
             let error = "Could not open the Pi runtime output channel.".to_string();
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -940,20 +1123,18 @@ impl PiRuntime {
             return Err(error);
         };
         let stderr = child.stderr.take();
-        let attachment_note = if input.attachments.is_empty() {
-            String::new()
-        } else {
-            let names: Vec<String> = input
-                .attachments
-                .iter()
-                .map(|attachment| attachment.name.clone())
-                .collect();
-            format!("\n\nAttached files: {}", names.join(", "))
-        };
-        let prompt_line = json!({
+        let mut prompt_message = text.clone();
+        for note in &attachment_notes {
+            prompt_message.push_str("\n\n");
+            prompt_message.push_str(note);
+        }
+        let mut prompt_line = json!({
             "type": "prompt",
-            "message": format!("{text}{attachment_note}"),
+            "message": prompt_message,
         });
+        if !prompt_images.is_empty() {
+            prompt_line["images"] = Value::Array(prompt_images);
+        }
         // The adapter does not spawn Pi until this first valid prompt arrives;
         // Job Object assignment above has completed, so Pi inherits membership.
         let mut stdin = stdin;
@@ -963,6 +1144,7 @@ impl PiRuntime {
             let _ = child.wait();
             let _ = fs::remove_dir_all(&run_dir);
             let error = "Could not send the prompt to the Pi runtime.".to_string();
+            drop(broker);
             drop(inner);
             self.finalize_early_error(
                 &run_id,
@@ -1002,6 +1184,7 @@ impl PiRuntime {
             cancelled: cancelled.clone(),
             control: control.clone(),
             run_dir: run_dir.clone(),
+            broker: Some(broker),
         });
         let handle = inner.app_handle.clone();
         drop(inner);
@@ -1320,6 +1503,8 @@ mod tests {
         fs::write(pi_dir.join("package.json"), r#"{"version":"1.10.0"}"#).expect("package");
         fs::write(resources.join("adapter").join("adapter.js"), b"stub").expect("adapter");
         fs::write(resources.join("adapter").join("provider.js"), b"stub").expect("provider");
+        fs::write(resources.join("adapter").join("droid-broker.ts"), b"stub")
+            .expect("broker extension");
     }
 
     #[test]
@@ -1384,6 +1569,7 @@ mod tests {
                 .map(|level| level.to_string())
                 .collect(),
             thinking_level: "off".to_string(),
+            thinking_format: None,
             models: Vec::new(),
         };
         let view = runtime.save_provider(config, None).expect("save");
@@ -1530,6 +1716,7 @@ mod tests {
             cancelled,
             control: control.clone(),
             run_dir: run_dir.clone(),
+            broker: None,
         });
         let cleanup_dir = run_dir.clone();
         let cleanup_control = control.clone();
@@ -1642,6 +1829,13 @@ mod tests {
                 provider_config: droid.join("providers").join("provider.json"),
                 provider_secret: droid.join("secrets").join("provider.bin"),
                 system_brief: agent_root.join("droid").join("system.md"),
+                uploads_root: droid.join("data").join("uploads"),
+                settings_file: droid.join("data").join("settings.json"),
+                broker_extension: repo_root()
+                    .join("pi-runtime")
+                    .join("adapter")
+                    .join("droid-broker.ts"),
+                cua_driver: root.join("cua-driver").join("cua-driver.exe"),
             }
         }
 
@@ -1662,6 +1856,7 @@ mod tests {
                     .map(|level| level.to_string())
                     .collect(),
                 thinking_level: "off".to_string(),
+                thinking_format: None,
                 models: Vec::new(),
             };
             runtime.save_provider(config, None).expect("save provider");

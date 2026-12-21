@@ -15,6 +15,11 @@ export interface ChatAttachment {
   name: string;
   size: number;
   kind: "file" | "image";
+  mimeType?: string | null;
+  /** Base64 payload sent to the Rust host; stripped before persistence. */
+  dataBase64?: string | null;
+  /** Local preview URL for the current session only; never persisted. */
+  previewUrl?: string | null;
 }
 
 export interface ChatMessage {
@@ -67,6 +72,7 @@ export type SendResult = { ok: true } | { ok: false; error: string };
 export interface ChatStreamHandlers {
   onAccepted?: () => void;
   onMessage: (message: ChatMessage) => void;
+  onTool?: (tool: { name: string; description: string }) => void;
   onError: (message: string) => void;
   onDone: () => void;
 }

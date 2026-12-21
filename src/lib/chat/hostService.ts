@@ -70,6 +70,11 @@ export function createHostChatService(): ChatService {
           }
           if (payload.type === "message" && payload.message !== undefined) {
             handlers.onMessage(payload.message);
+          } else if (payload.type === "tool") {
+            handlers.onTool?.({
+              name: payload.name ?? "tool",
+              description: payload.description ?? "",
+            });
           } else if (payload.type === "error" && payload.error !== undefined) {
             handlers.onError(payload.error);
           } else if (payload.type === "done") {

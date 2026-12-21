@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { DashMark } from "./DashMark";
-import { PlusIcon, RetryIcon, SearchIcon } from "./Icons";
+import { PlusIcon, RetryIcon, SearchIcon, SettingsIcon } from "./Icons";
 import { formatRelativeTime, sortConversations } from "../lib/chat/format";
 import type { ConversationSummary } from "../lib/chat/types";
 import type { AppInfo, HealthStatus } from "../lib/ipc";
@@ -24,7 +24,9 @@ interface SidebarProps {
   onNewConversation: () => void;
   onRetryConversations: () => void;
   onOpenProvider?: () => void;
+  onOpenSettings?: () => void;
   providerButtonRef?: RefObject<HTMLButtonElement | null>;
+  settingsButtonRef?: RefObject<HTMLButtonElement | null>;
   hostState: HostConnectionState;
   openerRef?: RefObject<HTMLElement | null>;
 }
@@ -50,11 +52,11 @@ function ConversationRow({
         onClick={onSelect}
       >
         <span className="conversation-row__title">{conversation.title}</span>
+        <span className="conversation-row__time">{formatRelativeTime(conversation.updatedAt)}</span>
         <span className="conversation-row__meta">
           <span className="conversation-row__preview">{conversation.preview}</span>
           {conversation.needsYou === true && <span className="conversation-row__badge">Needs you</span>}
         </span>
-        <span className="conversation-row__time">{formatRelativeTime(conversation.updatedAt)}</span>
       </button>
     </li>
   );
@@ -72,7 +74,9 @@ export function Sidebar({
   onNewConversation,
   onRetryConversations,
   onOpenProvider,
+  onOpenSettings,
   providerButtonRef,
+  settingsButtonRef,
   hostState,
   openerRef,
 }: SidebarProps) {
@@ -121,6 +125,7 @@ export function Sidebar({
       }
     };
   }, [isCompact, open, openerRef]);
+
   const normalizedQuery = query.trim().toLowerCase();
   const visible = useMemo(() => {
     const sorted = sortConversations(conversations);
@@ -147,8 +152,11 @@ export function Sidebar({
       aria-hidden={!open && isCompact ? "true" : undefined}
     >
       <div className="sidebar__brand">
-        <DashMark size={28} />
-        <span className="sidebar__wordmark">Droid</span>
+        <DashMark size={32} className="sidebar__mark" />
+        <div className="sidebar__brand-text">
+          <span className="sidebar__wordmark">Droid</span>
+          <span className="sidebar__tagline">Your Windows companion</span>
+        </div>
         {isCompact && (
           <button type="button" className="icon-button sidebar__close" onClick={onClose} aria-label="Close navigation">
             <span aria-hidden="true">×</span>
@@ -157,7 +165,9 @@ export function Sidebar({
       </div>
 
       <button type="button" className="new-chat-button" onClick={onNewConversation}>
-        <PlusIcon size={18} />
+        <span className="new-chat-button__icon" aria-hidden="true">
+          <PlusIcon size={18} />
+        </span>
         <span>New chat</span>
       </button>
 
@@ -190,7 +200,7 @@ export function Sidebar({
         )}
         {conversationsState === "ready" && visible.length === 0 && (
           <p className="sidebar__state">
-            {normalizedQuery.length > 0 ? "No matching conversations." : "No conversations yet."}
+            {normalizedQuery.length > 0 ? "No matching conversations." : "No conversations yet. Start chatting with Droid."}
           </p>
         )}
         {pinned.length > 0 && (
@@ -226,11 +236,30 @@ export function Sidebar({
       </div>
 
       <div className="sidebar__footer">
-        {onOpenProvider !== undefined && (
-          <button ref={providerButtonRef} type="button" className="text-button sidebar__provider" onClick={onOpenProvider}>
-            Provider setup
-          </button>
-        )}
+        <div className="sidebar__tools">
+          {onOpenProvider !== undefined && (
+            <button
+              ref={providerButtonRef}
+              type="button"
+              className="text-button sidebar__provider"
+              onClick={onOpenProvider}
+            >
+              <SlidersGlyph />
+              <span>Provider setup</span>
+            </button>
+          )}
+          {onOpenSettings !== undefined && (
+            <button
+              ref={settingsButtonRef}
+              type="button"
+              className="text-button sidebar__settings"
+              onClick={onOpenSettings}
+            >
+              <SettingsIcon size={16} />
+              <span>Settings</span>
+            </button>
+          )}
+        </div>
         {hostState.status === "connecting" && (
           <p className="host-status" role="status">
             Connecting to the Droid host…
@@ -249,8 +278,16 @@ export function Sidebar({
             <span>Host unavailable</span>
           </p>
         )}
-        <p className="sidebar__footnote">Phase 2 · {hostState.status === "ready" ? hostState.appInfo.platform : "Droid"}</p>
+        <p className="sidebar__footnote">Droid for Windows · {hostState.status === "ready" ? hostState.appInfo.platform : "local"}</p>
       </div>
     </aside>
+  );
+}
+
+function SlidersGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4" />
+    </svg>
   );
 }

@@ -19,6 +19,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $piRoot 'package.json') -PathType Le
 if (-not (Test-Path -LiteralPath (Join-Path $piRoot 'package-lock.json') -PathType Leaf)) { throw 'pi-runtime/package-lock.json is missing.' }
 if (-not (Test-Path -LiteralPath (Join-Path $piRoot 'adapter\adapter.js') -PathType Leaf)) { throw 'pi-runtime/adapter/adapter.js is missing.' }
 if (-not (Test-Path -LiteralPath (Join-Path $piRoot 'adapter\provider.js') -PathType Leaf)) { throw 'pi-runtime/adapter/provider.js is missing.' }
+if (-not (Test-Path -LiteralPath (Join-Path $piRoot 'adapter\droid-broker.ts') -PathType Leaf)) { throw 'pi-runtime/adapter/droid-broker.ts is missing.' }
 
 New-Item -ItemType Directory -Force -Path $nodeDir, $stagingDir | Out-Null
 
@@ -58,6 +59,7 @@ if (Test-Path -LiteralPath (Join-Path $nodeDir 'LICENSE') -PathType Leaf) {
 }
 Copy-Item -LiteralPath (Join-Path $piRoot 'adapter\adapter.js') -Destination (Join-Path $resourcesDir 'adapter\adapter.js') -Force
 Copy-Item -LiteralPath (Join-Path $piRoot 'adapter\provider.js') -Destination (Join-Path $resourcesDir 'adapter\provider.js') -Force
+Copy-Item -LiteralPath (Join-Path $piRoot 'adapter\droid-broker.ts') -Destination (Join-Path $resourcesDir 'adapter\droid-broker.ts') -Force
 Copy-Item -Path (Join-Path $piRoot 'node_modules\*') -Destination (Join-Path $resourcesDir 'node_modules') -Recurse -Force
 
 $piLicense = Join-Path $piRoot 'node_modules\@earendil-works\pi-coding-agent\LICENSE'
@@ -69,7 +71,8 @@ $required = @(
   (Join-Path $resourcesDir 'node\node.exe'),
   (Join-Path $resourcesDir 'node_modules\@earendil-works\pi-coding-agent\package.json'),
   (Join-Path $resourcesDir 'adapter\adapter.js'),
-  (Join-Path $resourcesDir 'adapter\provider.js')
+  (Join-Path $resourcesDir 'adapter\provider.js'),
+  (Join-Path $resourcesDir 'adapter\droid-broker.ts')
 )
 foreach ($file in $required) {
   if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Required staged runtime file is missing: $file" }

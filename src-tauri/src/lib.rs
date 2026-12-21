@@ -1,12 +1,16 @@
 pub mod atomic_file;
+pub mod broker;
 pub mod chat_ipc;
 pub mod credentials;
+pub mod cua;
+pub mod encoding;
 pub mod ipc;
 pub mod lifecycle;
 pub mod logging;
 pub mod pi_runtime;
 pub mod process_tree;
 pub mod provider;
+pub mod settings;
 pub mod store;
 
 use tauri::Manager;
@@ -36,7 +40,13 @@ pub fn run() {
             chat_ipc::provider_get,
             chat_ipc::provider_save,
             chat_ipc::provider_fetch_models,
-            chat_ipc::provider_test
+            chat_ipc::provider_test,
+            chat_ipc::settings_get,
+            chat_ipc::settings_save,
+            chat_ipc::approval_respond,
+            chat_ipc::cua_status,
+            chat_ipc::cua_take_control,
+            chat_ipc::cua_resume
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the Droid application");

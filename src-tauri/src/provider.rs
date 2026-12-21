@@ -16,6 +16,17 @@ use crate::credentials;
 pub const PI_PROVIDER_ID: &str = "droid-custom";
 pub const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 pub const PROVIDER_APIS: [&str; 2] = ["openai-completions", "openai-responses"];
+pub const THINKING_FORMATS: [&str; 9] = [
+    "openai",
+    "openrouter",
+    "deepseek",
+    "together",
+    "zai",
+    "qwen",
+    "qwen-chat-template",
+    "chat-template",
+    "string-thinking",
+];
 pub const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
 pub const DEFAULT_MAX_TOKENS: u32 = 16_384;
 
@@ -56,6 +67,11 @@ pub struct ProviderModel {
     pub reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_levels: Option<Vec<String>>,
+    /// Explicit image/vision capability override. None means the provider did
+    /// not report it; the UI must not claim detection and the model stays
+    /// text-only until the user explicitly confirms image input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +91,10 @@ pub struct ProviderConfig {
     pub thinking_levels: Vec<String>,
     #[serde(default = "default_thinking_level")]
     pub thinking_level: String,
+    /// Optional Pi compatibility thinking format for custom providers; omitted
+    /// means Pi auto-detects from the endpoint/model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_format: Option<String>,
     #[serde(default)]
     pub models: Vec<ProviderModel>,
 }
@@ -91,6 +111,7 @@ impl Default for ProviderConfig {
             reasoning: true,
             thinking_levels: default_thinking_levels(),
             thinking_level: default_thinking_level(),
+            thinking_format: None,
             models: Vec::new(),
         }
     }
@@ -108,6 +129,7 @@ pub struct ProviderView {
     pub reasoning: bool,
     pub thinking_levels: Vec<String>,
     pub thinking_level: String,
+    pub thinking_format: Option<String>,
     pub models: Vec<ProviderModel>,
     pub has_api_key: bool,
 }
@@ -124,6 +146,7 @@ impl From<(&ProviderConfig, bool)> for ProviderView {
             reasoning: config.reasoning,
             thinking_levels: config.thinking_levels.clone(),
             thinking_level: config.thinking_level.clone(),
+            thinking_format: config.thinking_format.clone(),
             models: config.models.clone(),
             has_api_key: has_key,
         }
@@ -257,6 +280,12 @@ pub fn validate_provider(config: &ProviderConfig, has_key: bool) -> Result<(), S
     if config.thinking_levels.is_empty() || !valid_thinking_levels(&config.thinking_levels) {
         return Err("Thinking levels contain an unsupported level.".to_string());
     }
+    if let Some(format) = config.thinking_format.as_deref() {
+        let trimmed = format.trim();
+        if !trimmed.is_empty() && trimmed != "auto" && !THINKING_FORMATS.contains(&trimmed) {
+            return Err("Unsupported custom-provider thinking format.".to_string());
+        }
+    }
     if !THINKING_LEVELS.contains(&config.thinking_level.as_str())
         || !config
             .thinking_levels
@@ -342,13 +371,17 @@ fn model_entry(config: &ProviderConfig, model: &ProviderModel, selected: bool) -
     } else {
         model.reasoning.unwrap_or(config.reasoning)
     };
+    let input = match model.image {
+        Some(true) => json!(["text", "image"]),
+        _ => json!(["text"]),
+    };
     json!({
         "id": id,
         "name": model.name.as_deref().unwrap_or(id),
         "reasoning": reasoning,
         "contextWindow": context,
         "maxTokens": max_tokens,
-        "input": ["text", "image"],
+        "input": input,
         "thinkingLevelMap": Value::Object(level_map),
     })
 }
@@ -366,6 +399,7 @@ pub fn pi_models_config(config: &ProviderConfig, has_key: bool) -> Value {
                 max_tokens: Some(config.max_tokens),
                 reasoning: Some(config.reasoning),
                 thinking_levels: Some(config.thinking_levels.clone()),
+                image: None,
             },
         );
     }
@@ -378,23 +412,41 @@ pub fn pi_models_config(config: &ProviderConfig, has_key: bool) -> Value {
     } else {
         "droid"
     };
+    let mut provider = json!({
+        "baseUrl": config.base_url.trim(),
+        "api": config.api,
+        "apiKey": api_key,
+        "models": entries,
+    });
+    if let Some(format) = config
+        .thinking_format
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && *value != "auto")
+    {
+        provider["compat"] = json!({"thinkingFormat": format});
+    }
     json!({
         "providers": {
-            PI_PROVIDER_ID: {
-                "baseUrl": config.base_url.trim(),
-                "api": config.api,
-                "apiKey": api_key,
-                "models": entries,
-            }
+            PI_PROVIDER_ID: provider,
         }
     })
 }
 
 pub fn pi_settings_config() -> Value {
-    // No Pi built-in filesystem/shell tools are exposed until the permission
-    // broker can enforce canonical path authorization.
+    // Built-in Pi tools stay disabled; the extension exposes only Droid
+    // broker-owned tools whose execution is authorized by the Rust host.
     json!({
-        "defaultTools": [],
+        "defaultTools": [
+            "droid_read_file",
+            "droid_write_file",
+            "droid_edit_file",
+            "droid_list_dir",
+            "droid_search_files",
+            "droid_run_command",
+            "droid_launch_app",
+            "droid_desktop_control"
+        ],
     })
 }
 
@@ -624,6 +676,7 @@ mod tests {
             reasoning: true,
             thinking_levels: vec!["off".to_string(), "high".to_string()],
             thinking_level: default_thinking_level(),
+            thinking_format: None,
             models: vec![ProviderModel {
                 id: "gpt-example".to_string(),
                 name: Some("Example Model".to_string()),
@@ -631,6 +684,7 @@ mod tests {
                 max_tokens: Some(8_192),
                 reasoning: Some(true),
                 thinking_levels: Some(vec!["off".to_string(), "high".to_string()]),
+                image: None,
             }],
         }
     }
@@ -673,7 +727,36 @@ mod tests {
 
         let keyless = pi_models_config(&config, false);
         assert_eq!(keyless["providers"][PI_PROVIDER_ID]["apiKey"], "droid");
-        assert_eq!(pi_settings_config()["defaultTools"], json!([]));
+        assert_eq!(
+            pi_settings_config()["defaultTools"][0],
+            "droid_read_file"
+        );
+        assert_eq!(
+            entry["input"],
+            json!(["text"]),
+            "unknown vision support must default to text-only"
+        );
+
+        let mut custom = config.clone();
+        custom.thinking_format = Some("deepseek".to_string());
+        custom.models[0].image = Some(true);
+        let custom_models = pi_models_config(&custom, true);
+        assert_eq!(
+            custom_models["providers"][PI_PROVIDER_ID]["compat"]["thinkingFormat"],
+            "deepseek"
+        );
+        assert_eq!(
+            custom_models["providers"][PI_PROVIDER_ID]["models"][0]["input"],
+            json!(["text", "image"])
+        );
+
+        let mut text_only = config.clone();
+        text_only.models[0].image = Some(false);
+        let text_only_models = pi_models_config(&text_only, true);
+        assert_eq!(
+            text_only_models["providers"][PI_PROVIDER_ID]["models"][0]["input"],
+            json!(["text"])
+        );
     }
 
     #[test]

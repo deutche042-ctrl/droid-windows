@@ -1,0 +1,216 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useRef, useState, type ComponentProps } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../lib/settings", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/settings")>();
+  return {
+    ...actual,
+    getSettings: vi.fn(),
+    saveSettings: vi.fn(),
+    getCuaStatus: vi.fn(),
+    takeControl: vi.fn(),
+    resumeControl: vi.fn(),
+  };
+});
+
+import { SettingsModal } from "./SettingsModal";
+import {
+  DEFAULT_SETTINGS,
+  getCuaStatus,
+  getSettings,
+  resumeControl,
+  saveSettings,
+  takeControl,
+  type AppSettings,
+  type CuaStatus,
+} from "../lib/settings";
+
+const getSettingsMock = vi.mocked(getSettings);
+const saveSettingsMock = vi.mocked(saveSettings);
+const getCuaStatusMock = vi.mocked(getCuaStatus);
+const takeControlMock = vi.mocked(takeControl);
+const resumeControlMock = vi.mocked(resumeControl);
+
+const BASE_SETTINGS: AppSettings = {
+  ...DEFAULT_SETTINGS,
+  workspaceRoots: [],
+};
+
+function renderModal(props: Partial<ComponentProps<typeof SettingsModal>> = {}) {
+  return render(
+    <SettingsModal
+      open
+      onClose={vi.fn()}
+      onSaved={vi.fn()}
+      onOpenProvider={vi.fn()}
+      runtime={null}
+      health={null}
+      {...props}
+    />,
+  );
+}
+
+let suspended = false;
+
+describe("SettingsModal", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    suspended = false;
+    getSettingsMock.mockResolvedValue({ ...BASE_SETTINGS });
+    saveSettingsMock.mockImplementation(async (settings: AppSettings) => settings);
+    getCuaStatusMock.mockImplementation(async (): Promise<CuaStatus> => ({
+      available: true,
+      suspended,
+      version: "cua-driver 0.1.0",
+    }));
+    takeControlMock.mockImplementation(async () => {
+      suspended = true;
+      return { suspended: true };
+    });
+    resumeControlMock.mockImplementation(async () => {
+      suspended = false;
+      return { suspended: false };
+    });
+  });
+
+  it("loads Ask as the default permission mode and saves Full Access only when chosen", async () => {
+    const onSaved = vi.fn();
+    renderModal({ onSaved });
+    await screen.findByRole("radio", { name: "System" });
+    expect(within(screen.getByRole("radiogroup", { name: "Theme" })).getByRole("radio", { name: "System" })).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("radio", { name: "Dark" }));
+    fireEvent.click(screen.getByRole("button", { name: /Agent permissions/ }));
+    const permissions = screen.getByRole("radiogroup", { name: "Permission mode" });
+    expect(within(permissions).getByRole("radio", { name: "Ask" })).toHaveAttribute("aria-checked", "true");
+    expect(within(permissions).getByRole("radio", { name: "Full Access" })).toHaveAttribute(
+      "aria-checked",
+      "false",
+    );
+
+    fireEvent.click(within(permissions).getByRole("radio", { name: "Full Access" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
+    expect(saveSettingsMock.mock.calls[0]?.[0]).toMatchObject({
+      theme: "dark",
+      permissionMode: "full_access",
+    });
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole("status")).toHaveTextContent("Settings saved.");
+  });
+
+  it("adds and removes authorized workspace folders", async () => {
+    renderModal();
+    await screen.findByRole("radio", { name: "System" });
+    fireEvent.click(screen.getByRole("button", { name: /Agent permissions/ }));
+    const rootInput = screen.getByLabelText("Workspace folder path");
+    fireEvent.change(rootInput, { target: { value: "C:\\Projects\\Demo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+    fireEvent.change(rootInput, { target: { value: "C:\\Projects\\Demo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove workspace C:\\Projects\\Demo" }));
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+
+    fireEvent.change(rootInput, { target: { value: "C:\\Projects\\Demo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(saveSettingsMock).toHaveBeenCalledTimes(1));
+    expect(saveSettingsMock.mock.calls[0]?.[0]?.workspaceRoots).toEqual(["C:\\Projects\\Demo"]);
+  });
+
+  it("takes and returns desktop control through the CUA host commands", async () => {
+    renderModal();
+    await screen.findByRole("radio", { name: "System" });
+    fireEvent.click(screen.getByRole("button", { name: /Desktop control/ }));
+    expect(await screen.findByText("CUA driver detected")).toBeInTheDocument();
+    expect(screen.getByText("cua-driver 0.1.0")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Take Control" }));
+    await waitFor(() => expect(takeControlMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/Take Control active/)).toBeInTheDocument();
+    const resume = await screen.findByRole("button", { name: "Return control" });
+    expect(screen.getByText(/Take Control is active/)).toBeInTheDocument();
+
+    fireEvent.click(resume);
+    await waitFor(() => expect(resumeControlMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Control returned to Droid.")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Take Control" })).toBeInTheDocument();
+  });
+
+  it("falls back to safe defaults and shows an alert when settings fail to load", async () => {
+    getSettingsMock.mockRejectedValueOnce(new Error("Settings storage unavailable"));
+    renderModal();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Settings storage unavailable");
+    fireEvent.click(screen.getByRole("button", { name: /Agent permissions/ }));
+    const permissions = screen.getByRole("radiogroup", { name: "Permission mode" });
+    expect(within(permissions).getByRole("radio", { name: "Ask" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("opens provider setup and reports close through the callbacks", async () => {
+    const onClose = vi.fn();
+    const onOpenProvider = vi.fn();
+    renderModal({ onClose, onOpenProvider });
+    await screen.findByRole("radio", { name: "System" });
+    fireEvent.click(screen.getByRole("button", { name: /Providers & models/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Open Provider setup" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it("focuses the dialog, traps Tab, marks the background inert and restores focus on Escape", async () => {
+    function Harness() {
+      const triggerRef = useRef<HTMLButtonElement>(null);
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button ref={triggerRef} type="button" onClick={() => setOpen(true)}>
+            Open settings
+          </button>
+          <main data-testid="background">Background content</main>
+          <SettingsModal
+            open={open}
+            onClose={() => setOpen(false)}
+            onSaved={vi.fn()}
+            onOpenProvider={vi.fn()}
+            runtime={null}
+            health={null}
+            returnFocusRef={triggerRef}
+          />
+        </div>
+      );
+    }
+    render(<Harness />);
+    const trigger = screen.getByRole("button", { name: "Open settings" });
+    trigger.focus();
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+    const dialog = await screen.findByRole("dialog");
+    expect(screen.getByTestId("background")).toHaveAttribute("inert");
+    expect(trigger).toHaveAttribute("inert");
+
+    const saveButton = await screen.findByRole("button", { name: "Save settings" });
+    const closeButton = screen.getByRole("button", { name: "Close settings" });
+    await waitFor(() => expect(document.activeElement).toBe(closeButton));
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+
+    saveButton.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(closeButton);
+    closeButton.focus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(saveButton);
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByTestId("background")).not.toHaveAttribute("inert");
+    expect(trigger).not.toHaveAttribute("inert");
+    expect(document.activeElement).toBe(trigger);
+  });
+});
