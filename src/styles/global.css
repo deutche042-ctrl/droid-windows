@@ -2807,6 +2807,693 @@ a:focus-visible {
   }
 }
 
+/* ==========================================================================
+ * Product polish stage 4 — appearance tokens, Settings center, Sidebar
+ * hierarchy, Welcome parity and lightweight entrance motion.
+ * All effects are plain CSS tokens/transforms; reduced motion is enforced by
+ * the final universal block below.
+ * ========================================================================== */
+
+/* Palettes */
+:root[data-theme="dark"][data-palette="oled"] {
+  --bg: #000000;
+  --drawer: #080808;
+  --surface: #141414;
+  --raised: #1c1c1c;
+  --sheet: #0b0b0b;
+  --hairline: #262626;
+  --code-bg: #0c0c0c;
+  --code-header: #161616;
+}
+
+:root[data-theme="dark"][data-palette="warm"] {
+  --bg: #141210;
+  --drawer: #1a1714;
+  --surface: #26221e;
+  --raised: #302b25;
+  --sheet: #1f1c18;
+  --hairline: #342f29;
+  --text: #f1ebe2;
+  --muted: #a89e92;
+  --faint: #7a7065;
+  --code-bg: #181512;
+  --code-header: #25211c;
+}
+
+:root[data-theme="light"][data-palette="warm"] {
+  --bg: #fbf8f3;
+  --drawer: #f4efe7;
+  --surface: #efe9df;
+  --raised: #e7dfd2;
+  --sheet: #fffdf9;
+  --hairline: #e2d9cb;
+  --text: #1b1712;
+  --muted: #6d6459;
+  --faint: #948a7d;
+  --code-bg: #f7f3ec;
+  --code-header: #ece5da;
+}
+
+:root[data-palette="custom"] {
+  --call: var(--droid-user-accent, #5a5fd6);
+  --pick: color-mix(in srgb, var(--call) 22%, var(--bg));
+  --pick-text: color-mix(in srgb, var(--call) 72%, var(--text));
+  --ring: color-mix(in srgb, var(--call) 70%, #ffffff);
+}
+
+:root[data-theme="light"][data-palette="custom"] {
+  --pick: color-mix(in srgb, var(--call) 12%, var(--bg));
+  --pick-text: color-mix(in srgb, var(--call) 78%, #000000);
+  --ring: color-mix(in srgb, var(--call) 62%, #ffffff);
+}
+
+/* Materials */
+:root[data-material="solid"],
+:root[data-material="minimal"] {
+  --droid-elevation-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+
+:root[data-material="minimal"] {
+  --droid-elevation-shadow: none;
+}
+
+:root[data-material="minimal"] .settings-modal,
+:root[data-material="minimal"] .provider-modal,
+:root[data-material="minimal"] .approval-modal,
+:root[data-material="minimal"] .conversation-menu,
+:root[data-material="minimal"] .speech-bubble {
+  box-shadow: none;
+}
+
+:root[data-material="glass"] .settings-modal,
+:root[data-material="glass"] .provider-modal,
+:root[data-material="glass"] .approval-modal,
+:root[data-material="glass"] .conversation-menu,
+:root[data-material="acrylic"] .settings-modal,
+:root[data-material="acrylic"] .provider-modal,
+:root[data-material="acrylic"] .approval-modal,
+:root[data-material="acrylic"] .conversation-menu,
+:root[data-material="frosted"] .settings-modal,
+:root[data-material="frosted"] .provider-modal,
+:root[data-material="frosted"] .approval-modal {
+  background: color-mix(
+    in srgb,
+    var(--sheet) calc(var(--droid-transparency, 1) * 100%),
+    transparent
+  );
+}
+
+:root[data-material="glass"] .sidebar,
+:root[data-material="acrylic"] .sidebar,
+:root[data-material="frosted"] .sidebar {
+  background: color-mix(
+    in srgb,
+    var(--drawer) calc(var(--droid-transparency, 1) * 100%),
+    transparent
+  );
+}
+
+:root[data-enable-blur="true"][data-material="glass"] .settings-modal,
+:root[data-enable-blur="true"][data-material="glass"] .provider-modal,
+:root[data-enable-blur="true"][data-material="glass"] .approval-modal,
+:root[data-enable-blur="true"][data-material="acrylic"] .settings-modal,
+:root[data-enable-blur="true"][data-material="acrylic"] .provider-modal,
+:root[data-enable-blur="true"][data-material="acrylic"] .approval-modal,
+:root[data-enable-blur="true"][data-material="frosted"] .settings-modal,
+:root[data-enable-blur="true"][data-material="frosted"] .provider-modal,
+:root[data-enable-blur="true"][data-material="frosted"] .approval-modal {
+  backdrop-filter: blur(var(--droid-blur, 8px));
+}
+
+:root[data-enable-blur="true"][data-material="acrylic"] .settings-modal,
+:root[data-enable-blur="true"][data-material="acrylic"] .provider-modal {
+  backdrop-filter: blur(var(--droid-blur, 14px)) saturate(1.25);
+}
+
+:root[data-enable-blur="true"][data-material="frosted"] .settings-modal,
+:root[data-enable-blur="true"][data-material="frosted"] .provider-modal {
+  background: color-mix(in srgb, var(--sheet) 94%, transparent);
+}
+
+/* Effects toggles */
+:root[data-enable-shadows="false"] .settings-modal,
+:root[data-enable-shadows="false"] .provider-modal,
+:root[data-enable-shadows="false"] .approval-modal,
+:root[data-enable-shadows="false"] .conversation-menu,
+:root[data-enable-shadows="false"] .speech-bubble,
+:root[data-enable-shadows="false"] .drag-overlay__card,
+:root[data-enable-shadows="false"] .sidebar,
+:root[data-enable-shadows="false"] .jump-latest {
+  box-shadow: none;
+}
+
+:root[data-enable-glow="false"] .app-layout--control-active::after {
+  animation: none;
+  opacity: 0;
+  box-shadow: none;
+}
+
+:root[data-enable-highlights="true"] .settings-card,
+:root[data-enable-highlights="true"] .settings-preview,
+:root[data-enable-highlights="true"] .conversation-row--selected {
+  box-shadow: inset 0 1px 0
+    color-mix(in srgb, #ffffff calc(var(--droid-highlight-opacity, 1) * 8%), transparent);
+}
+
+:root[data-enable-refraction="true"] .settings-modal,
+:root[data-enable-refraction="true"] .provider-modal,
+:root[data-enable-refraction="true"] .approval-modal {
+  border-color: color-mix(in srgb, var(--call) 35%, var(--hairline));
+}
+
+:root[data-always-show-focus="true"] button:focus,
+:root[data-always-show-focus="true"] input:focus,
+:root[data-always-show-focus="true"] select:focus,
+:root[data-always-show-focus="true"] textarea:focus,
+:root[data-always-show-focus="true"] [tabindex]:focus {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Density and typography */
+body {
+  font-weight: var(--droid-font-weight-base, 400);
+}
+
+.markdown,
+.message__user-text,
+.composer__input {
+  font-weight: var(--droid-font-weight-base, 400);
+}
+
+:root[data-density="compact"] .sidebar {
+  padding: 10px 8px 8px;
+  gap: 8px;
+}
+
+:root[data-density="compact"] .conversation-row {
+  padding: 7px 32px 6px 8px;
+}
+
+:root[data-density="compact"] .message-list {
+  padding-top: 12px;
+}
+
+:root[data-density="compact"] .message-list__inner {
+  gap: 12px;
+}
+
+:root[data-density="spacious"] .sidebar {
+  padding: 16px 14px 14px;
+  gap: 12px;
+}
+
+:root[data-density="spacious"] .conversation-row {
+  padding: 12px 36px 11px 12px;
+}
+
+:root[data-density="spacious"] .message-list {
+  padding-top: 24px;
+}
+
+:root[data-density="spacious"] .message-list__inner {
+  gap: 22px;
+}
+
+/* Entrance motion: transform/opacity only, layout is reserved at final size. */
+@keyframes droid-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--droid-motion-distance, 8px));
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.message--enter,
+.composer--enter {
+  animation: droid-enter var(--droid-motion-duration, 180ms)
+    var(--droid-motion-easing, cubic-bezier(0.2, 0, 0, 1)) backwards;
+}
+
+.welcome .empty-chat__hero,
+.welcome .empty-chat__copy,
+.welcome .starter-list {
+  animation: droid-enter var(--droid-motion-duration, 180ms)
+    var(--droid-motion-easing, cubic-bezier(0.2, 0, 0, 1)) backwards;
+}
+
+.welcome .empty-chat__copy {
+  animation-delay: calc(var(--droid-motion-duration, 180ms) * 0.35);
+}
+
+.welcome .starter-list {
+  animation-delay: calc(var(--droid-motion-duration, 180ms) * 0.6);
+}
+
+.starter-card,
+.conversation-row__menu-trigger,
+.sidebar__archived-chevron,
+.sidebar__resizer::after {
+  transition-timing-function: var(--droid-motion-easing, ease);
+  transition-duration: var(--droid-motion-duration, 180ms);
+}
+
+/* Unified welcome / empty conversation */
+.welcome {
+  gap: 10px;
+}
+
+.welcome--conversation .empty-chat__hero .dash__canvas {
+  opacity: 0.96;
+}
+
+.welcome .speech-bubble {
+  min-width: 0;
+}
+
+/* Sidebar hierarchy */
+.sidebar {
+  position: relative;
+  transition: background-color var(--droid-motion-duration, 180ms) ease;
+}
+
+.sidebar__brand {
+  padding: 4px 6px 6px;
+  gap: 12px;
+  border-radius: var(--droid-radius-16);
+}
+
+.sidebar__dash {
+  flex: none;
+}
+
+.sidebar__wordmark {
+  font-size: 17px;
+  line-height: 22px;
+}
+
+.sidebar__primary {
+  display: grid;
+  gap: 8px;
+  padding: 2px 0 4px;
+}
+
+.sidebar__section {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  scrollbar-width: thin;
+}
+
+.sidebar__group {
+  display: grid;
+  gap: 2px;
+}
+
+.sidebar__group + .sidebar__group {
+  margin-top: 10px;
+}
+
+.sidebar__heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 8px 4px;
+  color: var(--muted);
+  font: 600 11px/16px var(--droid-font-ui);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.sidebar__heading .sidebar__count {
+  margin-left: auto;
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: 0;
+  background: var(--surface);
+}
+
+.sidebar__footer {
+  flex: none;
+  padding: 10px 4px 0;
+}
+
+.sidebar__tools {
+  gap: 2px;
+}
+
+.sidebar__resizer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 6;
+  width: 6px;
+  height: 100%;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.sidebar__resizer::after {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  right: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition-property: background-color;
+}
+
+.sidebar__resizer:hover::after,
+.sidebar__resizer:focus-visible::after,
+.sidebar--resizing .sidebar__resizer::after {
+  background: var(--call);
+}
+
+.sidebar__resizer:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.sidebar--resizing {
+  user-select: none;
+}
+
+@media (max-width: 899px) {
+  .sidebar__resizer {
+    display: none;
+  }
+}
+
+/* Settings center */
+.settings-modal {
+  width: min(100%, 920px);
+  max-height: min(92vh, 860px);
+}
+
+.settings-modal--center {
+  margin: auto;
+}
+
+.settings-modal__header {
+  align-items: center;
+  padding: 16px 20px 12px;
+}
+
+.settings-modal__dash {
+  flex: none;
+}
+
+.settings-modal__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-unsaved {
+  padding: 3px 10px;
+  border: 1px solid var(--call);
+  border-radius: var(--droid-radius-pill);
+  background: var(--pick);
+  color: var(--pick-text);
+  font: 600 11px/16px var(--droid-font-ui);
+  white-space: nowrap;
+}
+
+.settings-modal__layout {
+  grid-template-columns: 232px minmax(0, 1fr);
+}
+
+.settings-nav {
+  gap: 2px;
+  padding: 10px 8px 14px;
+}
+
+.settings-nav__group {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.settings-nav__group-label {
+  margin: 8px 10px 4px;
+  color: var(--faint);
+  font: 600 10px/14px var(--droid-font-ui);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.settings-nav__item {
+  padding: 7px 10px;
+}
+
+.settings-nav__item:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.settings-panel {
+  gap: 14px;
+  padding: 18px 22px 16px;
+}
+
+.settings-section {
+  gap: 12px;
+}
+
+.settings-section--appearance {
+  gap: 14px;
+}
+
+.settings-section__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-section__heading > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.settings-schema {
+  flex: none;
+  padding: 3px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-pill);
+  color: var(--muted);
+  font: 600 11px/16px var(--droid-font-ui);
+  white-space: nowrap;
+}
+
+.settings-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.settings-preset {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-12, 12px);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-preset:hover {
+  border-color: var(--call);
+  background: var(--raised);
+}
+
+.settings-preset:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.settings-preset strong {
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+}
+
+.settings-preset span {
+  color: var(--muted);
+  font: 400 11px/15px var(--droid-font-ui);
+}
+
+.settings-preset--active {
+  border-color: var(--call);
+  background: var(--pick);
+  color: var(--pick-text);
+}
+
+.settings-preset--active span {
+  color: inherit;
+  opacity: 0.85;
+}
+
+.settings-preview__dash {
+  flex: none;
+}
+
+.settings-control-group {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.settings-control-group > h4 {
+  margin: 0;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.settings-inline-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.settings-field--inline {
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-field input[type="color"] {
+  width: 44px;
+  height: 34px;
+  padding: 2px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--droid-radius-8);
+  background: var(--bg);
+  cursor: pointer;
+}
+
+.settings-field input[type="range"] {
+  width: 100%;
+  accent-color: var(--call);
+  cursor: pointer;
+}
+
+.settings-field output {
+  margin-left: 6px;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-check-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-check:hover {
+  border-color: var(--call);
+}
+
+.settings-check input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.settings-card--readonly {
+  background: var(--bg);
+}
+
+.settings-reset {
+  margin-right: auto;
+}
+
+.settings-actions {
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-actions__primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.settings-actions .button-primary {
+  margin-top: 0;
+}
+
+@media (max-width: 720px) {
+  .settings-modal__layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .settings-nav {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+    padding: 8px;
+  }
+
+  .settings-nav__group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0;
+  }
+
+  .settings-nav__group-label {
+    display: none;
+  }
+
+  .settings-nav__item {
+    flex: none;
+    width: auto;
+    padding: 7px 11px;
+  }
+
+  .settings-nav__hint {
+    display: none;
+  }
+
+  .settings-grid,
+  .settings-check-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-presets {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .settings-section__heading {
+    flex-direction: column;
+  }
+
+  .settings-actions {
+    flex-wrap: wrap;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

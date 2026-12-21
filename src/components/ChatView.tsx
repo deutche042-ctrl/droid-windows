@@ -33,28 +33,39 @@ const STARTER_PROMPTS = [
   "Inspect this folder and summarize the files",
 ];
 
-function EmptyChat({
+function Welcome({
+  variant,
   runtimeKind,
   onSend,
   disabled,
 }: {
+  variant: "home" | "conversation";
   runtimeKind: ChatService["kind"];
   onSend: (text: string, attachments: ChatAttachment[]) => Promise<SendResult>;
   disabled: boolean;
 }) {
+  const home = variant === "home";
+  const copy =
+    runtimeKind === "unavailable"
+      ? "Connect to the Droid host to start a conversation."
+      : home
+        ? "Ask me to read or edit files, run commands, open apps, or get things done on your desktop."
+        : "Send a message below and Droid will respond here.";
   return (
-    <div className="empty-chat">
+    <div
+      className={
+        home
+          ? "empty-chat welcome welcome--home"
+          : "empty-chat empty-conversation welcome welcome--conversation"
+      }
+    >
       <div className="empty-chat__hero">
-        <Dash size={132} feel="happy" interactive label="Dash, the Droid mascot" />
+        <Dash size={132} feel={home ? "happy" : "idle"} interactive label="Dash, the Droid mascot" />
         <div className="speech-bubble">
-          <h2 className="empty-chat__title">Hi, I&apos;m Droid.</h2>
+          <h2 className="empty-chat__title">{home ? "Hi, I'm Droid." : "Start a conversation"}</h2>
         </div>
       </div>
-      <p className="empty-chat__copy">
-        {runtimeKind === "unavailable"
-          ? "Connect to the Droid host to start a conversation."
-          : "Ask me to read or edit files, run commands, open apps, or get things done on your desktop."}
-      </p>
+      <p className="empty-chat__copy">{copy}</p>
       <div className="starter-list" aria-label="Try saying">
         <h3 className="starter-list__heading">Try saying</h3>
         {STARTER_PROMPTS.map((prompt) => (
@@ -222,7 +233,12 @@ export function ChatView({
   let content: ReactNode;
   if (selectedConversationId === null) {
     content = (
-      <EmptyChat runtimeKind={runtimeKind} onSend={onSend} disabled={controlSuspended} />
+      <Welcome
+        variant="home"
+        runtimeKind={runtimeKind}
+        onSend={onSend}
+        disabled={controlSuspended}
+      />
     );
   } else if (conversationState === "loading") {
     content = (
@@ -243,15 +259,21 @@ export function ChatView({
     );
   } else if (conversation === null) {
     content = (
-      <EmptyChat runtimeKind={runtimeKind} onSend={onSend} disabled={controlSuspended} />
+      <Welcome
+        variant="conversation"
+        runtimeKind={runtimeKind}
+        onSend={onSend}
+        disabled={controlSuspended}
+      />
     );
   } else if (conversation.messages.length === 0) {
     content = (
-      <div className="empty-conversation">
-        <Dash size={84} feel="idle" interactive />
-        <h2 className="empty-chat__title">Start a conversation</h2>
-        <p className="empty-chat__copy">Send a message below and Droid will respond here.</p>
-      </div>
+      <Welcome
+        variant="conversation"
+        runtimeKind={runtimeKind}
+        onSend={onSend}
+        disabled={controlSuspended}
+      />
     );
   } else {
     content = (

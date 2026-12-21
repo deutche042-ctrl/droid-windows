@@ -298,7 +298,7 @@ export function Composer({
 
   return (
     <form
-      className="composer"
+      className="composer composer--enter"
       onSubmit={(event) => {
         event.preventDefault();
         void handleSend();

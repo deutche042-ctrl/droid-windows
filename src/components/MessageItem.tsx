@@ -101,6 +101,7 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
   const roleLabel = isUser ? "You" : isAssistant ? "Droid" : "System";
   const classes = [
     "message",
+    "message--enter",
     isUser ? "message--user" : "message--assistant",
     message.role === "system" ? "message--system" : "",
     compact ? "message--compact" : "",

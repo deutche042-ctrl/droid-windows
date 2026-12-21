@@ -1,5 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DashRig, FEELS, type DashFeelName } from "../lib/dash/rig";
+import {
+  getMotionRuntime,
+  getMotionSpeed,
+  motionSnapshot,
+  subscribeMotion,
+} from "../lib/motion";
 
 interface DashProps {
   feel?: DashFeelName;
@@ -25,14 +31,6 @@ const COLORS = {
   lightGlow: "#7D83F2",
   shade: "#2A1E6E",
 };
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
 
 interface EyeOptions {
   cx: number;
@@ -329,15 +327,29 @@ export function Dash({
 }: DashProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rigRef = useRef<DashRig | null>(null);
-  const visibleRef = useRef(active);
   const frameRef = useRef(0);
+  const snapshot = useSyncExternalStore(subscribeMotion, motionSnapshot, motionSnapshot);
+  const reduced = snapshot.startsWith("reduced:") || getMotionRuntime().reducedMotion === true;
+  const calm = reduced || (typeof navigator !== "undefined" && navigator.userAgent.includes("jsdom"));
+  const [intersecting, setIntersecting] = useState(true);
+  const [documentVisible, setDocumentVisible] = useState(
+    () => typeof document === "undefined" || !document.hidden,
+  );
+  const [restartNonce, setRestartNonce] = useState(0);
 
   if (rigRef.current === null) {
-    const calm =
-      prefersReducedMotion() ||
-      (typeof navigator !== "undefined" && navigator.userAgent.includes("jsdom"));
     rigRef.current = new DashRig(FEELS[feel], calm);
   }
+
+  // Recreate the physics rig when reduced motion changes so CSS and canvas
+  // always agree. The canvas itself stays mounted; only the rig is replaced.
+  useEffect(() => {
+    const rig = new DashRig(FEELS[feel], calm);
+    rig.setLevel(level ?? (() => 0));
+    rigRef.current = rig;
+    // feel/level are applied by the synchronization effect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [calm]);
 
   useEffect(() => {
     const rig = rigRef.current;
@@ -345,28 +357,34 @@ export function Dash({
       return;
     }
     rig.setFeelByName(feel);
-    if (level !== undefined) {
-      rig.setLevel(level);
-    } else {
-      rig.setLevel(() => 0);
-    }
-  }, [feel, level]);
+    rig.setLevel(level ?? (() => 0));
+    setRestartNonce((value) => value + 1);
+  }, [feel, level, calm]);
 
   useEffect(() => {
-    visibleRef.current = active;
     const canvas = canvasRef.current;
-    if (canvas !== null && typeof IntersectionObserver !== "undefined") {
-      const observer = new IntersectionObserver((entries) => {
-        const entry = entries[0];
-        if (entry !== undefined) {
-          visibleRef.current = active && entry.isIntersecting;
-        }
-      });
-      observer.observe(canvas);
-      return () => observer.disconnect();
+    if (!active || canvas === null || typeof IntersectionObserver === "undefined") {
+      setIntersecting(true);
+      return undefined;
     }
-    return undefined;
+    const observer = new IntersectionObserver((entries) => {
+      const entry = entries[0];
+      if (entry !== undefined) {
+        setIntersecting(entry.isIntersecting);
+      }
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
   }, [active]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") {
+      return undefined;
+    }
+    const onVisibility = (): void => setDocumentVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -389,36 +407,42 @@ export function Dash({
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       drawDash(context, rig, size, size);
     };
+    const visible = active && intersecting && documentVisible;
+    // Render the current frame immediately when becoming visible, resizing,
+    // changing motion settings, or after a poke.
+    render();
+    if (!visible || calm || rig.calm) {
+      return undefined;
+    }
+    const speed = getMotionSpeed();
+    const intensityScale =
+      getMotionRuntime().intensity === "subtle"
+        ? 0.8
+        : getMotionRuntime().intensity === "expressive"
+          ? 1.2
+          : 1;
+    let handle = 0;
     const tick = (now: number): void => {
       if (cancelled) {
         return;
       }
-      const visible =
-        visibleRef.current && (typeof document === "undefined" || !document.hidden);
-      if (visible) {
-        const dt = frameRef.current === 0 ? 16 : now - frameRef.current;
-        frameRef.current = now;
-        if (!(rig.calm && rig.isResting())) {
-          const moved = rig.step(dt / 1000);
-          if (moved || !rig.calm) {
-            render();
-          }
-        }
-      } else {
-        frameRef.current = 0;
-      }
-      requestAnimationFrame(tick);
+      const dt = frameRef.current === 0 ? 16 : Math.min(64, now - frameRef.current);
+      frameRef.current = now;
+      rig.step((dt / 1000) * speed * intensityScale);
+      render();
+      handle = requestAnimationFrame(tick);
     };
-    render();
-    const handle = requestAnimationFrame(tick);
+    handle = requestAnimationFrame(tick);
     return () => {
       cancelled = true;
+      frameRef.current = 0;
       cancelAnimationFrame(handle);
     };
-  }, [size]);
+  }, [size, calm, active, intersecting, documentVisible, restartNonce]);
 
   const activate = (): void => {
     rigRef.current?.poke();
+    setRestartNonce((value) => value + 1);
     onPoke?.();
   };
 

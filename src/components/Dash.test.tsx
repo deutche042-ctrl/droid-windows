@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Dash } from "./Dash";
+import { configureMotion } from "../lib/motion";
 
 function fakeContext(): CanvasRenderingContext2D {
   const gradient = { addColorStop: vi.fn() };
@@ -35,6 +36,13 @@ const originalGetContext = HTMLCanvasElement.prototype.getContext;
 describe("Dash", () => {
   afterEach(() => {
     HTMLCanvasElement.prototype.getContext = originalGetContext;
+    configureMotion({
+      followSystem: true,
+      reducedMotion: false,
+      speed: 1,
+      intensity: "balanced",
+      style: "gentle",
+    });
   });
 
   it("renders an accessible labelled canvas and forwards pokes when interactive", () => {
@@ -70,6 +78,42 @@ describe("Dash", () => {
       fireEvent.keyDown(canvas, { key: "Enter" });
     }
     expect(onPoke).not.toHaveBeenCalled();
+  });
+
+  it("stops scheduling animation frames when reduced motion is active", () => {
+    const originalRaf = globalThis.requestAnimationFrame;
+    const originalCancel = globalThis.cancelAnimationFrame;
+    const originalUserAgent = navigator.userAgent;
+    const raf = vi.fn(() => 1);
+    const cancel = vi.fn();
+    globalThis.requestAnimationFrame = raf as unknown as typeof globalThis.requestAnimationFrame;
+    globalThis.cancelAnimationFrame = cancel as unknown as typeof globalThis.cancelAnimationFrame;
+    // The component treats jsdom as calm by default; emulate a real Windows
+    // browser so the active branch can be exercised.
+    Object.defineProperty(navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    });
+    try {
+      configureMotion({ followSystem: false, reducedMotion: true });
+      const reducedView = render(<Dash size={48} label="Dash calm" />);
+      expect(screen.getByRole("img", { name: "Dash calm" })).toBeInTheDocument();
+      expect(raf).not.toHaveBeenCalled();
+      reducedView.unmount();
+
+      configureMotion({ followSystem: false, reducedMotion: false });
+      const activeView = render(<Dash size={48} label="Dash active" />);
+      expect(raf).toHaveBeenCalled();
+      activeView.unmount();
+      expect(cancel).toHaveBeenCalled();
+    } finally {
+      globalThis.requestAnimationFrame = originalRaf;
+      globalThis.cancelAnimationFrame = originalCancel;
+      Object.defineProperty(navigator, "userAgent", {
+        configurable: true,
+        value: originalUserAgent,
+      });
+    }
   });
 
   it("accepts feel updates without leaking timers or throwing", () => {

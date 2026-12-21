@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { ChatView } from "./ChatView";
 import type {
   ChatAttachment,
@@ -216,6 +217,78 @@ describe("ChatView", () => {
 
     expect(await screen.findByText("dropped.txt")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("Drop files on Droid")).not.toBeInTheDocument());
+  });
+
+  it("keeps the welcome mascot, message rows and composer mounted across rerenders and streaming text", () => {
+    const baseProps: ComponentProps<typeof ChatView> = {
+      conversation: null,
+      selectedConversationId: null,
+      conversationState: "ready",
+      conversationError: null,
+      runtimeKind: "host",
+      running: false,
+      sending: false,
+      controlSuspended: false,
+      toolActivity: null,
+      sendError: null,
+      retryableMessageIds: [],
+      onSend: vi.fn<SendHandler>(async () => ({ ok: true })),
+      onRetryMessage: vi.fn<(id: string) => void>(),
+      onRetryConversation: vi.fn<() => void>(),
+      onCancel: vi.fn<() => void>(),
+      onClearError: vi.fn<() => void>(),
+    };
+    const { rerender } = render(<ChatView {...baseProps} />);
+    const mascot = screen.getByRole("img", { name: "Dash, the Droid mascot" });
+    const composer = document.querySelector(".composer");
+    expect(composer).not.toBeNull();
+    expect(mascot.closest(".welcome--home")).not.toBeNull();
+
+    // Opening an empty conversation reuses the unified Welcome component so
+    // the mascot canvas and composer are not remounted.
+    rerender(
+      <ChatView
+        {...baseProps}
+        selectedConversationId="c1"
+        conversation={conversation([])}
+      />,
+    );
+    expect(screen.getByText("Start a conversation")).toBeInTheDocument();
+    const conversationMascot = screen.getByRole("img", { name: "Dash, the Droid mascot" });
+    expect(conversationMascot).toBe(mascot);
+    expect(conversationMascot.closest(".welcome--conversation")).not.toBeNull();
+    expect(document.querySelector(".composer")).toBe(composer);
+    expect(composer).toHaveClass("composer--enter");
+
+    // Streamed text updates the same message row in place; the composer does
+    // not restart either.
+    rerender(
+      <ChatView
+        {...baseProps}
+        selectedConversationId="c1"
+        conversation={conversation([
+          message({ id: "a1", text: "Partial answer", status: "streaming" }),
+        ])}
+        running
+      />,
+    );
+    const row = screen.getByText("Partial answer").closest("article");
+    expect(row).not.toBeNull();
+    expect(row).toHaveClass("message--enter");
+    rerender(
+      <ChatView
+        {...baseProps}
+        selectedConversationId="c1"
+        conversation={conversation([
+          message({ id: "a1", text: "Partial answer plus more", status: "streaming" }),
+        ])}
+        running
+      />,
+    );
+    const updatedRow = screen.getByText("Partial answer plus more").closest("article");
+    expect(updatedRow).toBe(row);
+    expect(updatedRow).toHaveClass("message--streaming");
+    expect(document.querySelector(".composer")).toBe(composer);
   });
 
   it("shows and dismisses send errors", () => {

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, RefObject } from "react";
-import { DashMark } from "./DashMark";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  RefObject,
+} from "react";
+import { Dash } from "./Dash";
 import {
   ArchiveIcon,
   ChevronDownIcon,
@@ -44,6 +49,9 @@ interface SidebarProps {
   settingsButtonRef?: RefObject<HTMLButtonElement | null>;
   hostState: HostConnectionState;
   openerRef?: RefObject<HTMLElement | null>;
+  sidebarWidth?: number;
+  onSidebarWidthChange?: (width: number) => void;
+  onSidebarWidthCommit?: (width: number) => void;
 }
 
 interface RowMenuState {
@@ -89,6 +97,9 @@ export function Sidebar({
   settingsButtonRef,
   hostState,
   openerRef,
+  sidebarWidth,
+  onSidebarWidthChange,
+  onSidebarWidthCommit,
 }: SidebarProps) {
   const sidebarRef = useRef<HTMLElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -102,6 +113,53 @@ export function Sidebar({
   const [renameValue, setRenameValue] = useState("");
   const [archivedOpen, setArchivedOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [liveWidth, setLiveWidth] = useState(sidebarWidth ?? 264);
+  const [resizing, setResizing] = useState(false);
+
+  useEffect(() => {
+    if (sidebarWidth !== undefined) {
+      setLiveWidth(sidebarWidth);
+    }
+  }, [sidebarWidth]);
+
+  const commitWidth = (next: number): void => {
+    const clamped = Math.round(Math.min(360, Math.max(220, next)));
+    setLiveWidth(clamped);
+    onSidebarWidthChange?.(clamped);
+  };
+
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = liveWidth;
+    setResizing(true);
+    const handleMove = (moveEvent: PointerEvent): void => {
+      commitWidth(startWidth + (moveEvent.clientX - startX));
+    };
+    const handleUp = (upEvent: PointerEvent): void => {
+      const finalWidth = Math.round(
+        Math.min(360, Math.max(220, startWidth + (upEvent.clientX - startX))),
+      );
+      commitWidth(finalWidth);
+      onSidebarWidthCommit?.(finalWidth);
+      setResizing(false);
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+  };
+
+  const resizeWithKeyboard = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    const delta = event.key === "ArrowLeft" ? -12 : event.key === "ArrowRight" ? 12 : 0;
+    if (delta === 0) {
+      return;
+    }
+    event.preventDefault();
+    const next = Math.round(Math.min(360, Math.max(220, liveWidth + delta)));
+    commitWidth(next);
+    onSidebarWidthCommit?.(next);
+  };
 
   useEffect(() => {
     if (!isCompact || !open) {
@@ -437,12 +495,19 @@ export function Sidebar({
     <aside
       id="conversation-sidebar"
       ref={sidebarRef}
-      className={open ? "sidebar sidebar--open" : "sidebar"}
+      className={
+        resizing
+          ? "sidebar sidebar--open sidebar--resizing"
+          : open
+            ? "sidebar sidebar--open"
+            : "sidebar"
+      }
+      data-width={liveWidth}
       aria-label="Conversations"
       aria-hidden={!open && isCompact ? "true" : undefined}
     >
       <div className="sidebar__brand">
-        <DashMark size={32} className="sidebar__mark" />
+        <Dash size={40} feel="content" interactive className="sidebar__dash" label="Dash, the Droid mascot" />
         <div className="sidebar__brand-text">
           <span className="sidebar__wordmark">Droid</span>
           <span className="sidebar__tagline">Your Windows companion</span>
@@ -454,24 +519,26 @@ export function Sidebar({
         )}
       </div>
 
-      <button type="button" className="new-chat-button" onClick={onNewConversation}>
-        <span className="new-chat-button__icon" aria-hidden="true">
-          <PlusIcon size={18} />
-        </span>
-        <span>New chat</span>
-      </button>
+      <div className="sidebar__primary">
+        <button type="button" className="new-chat-button" onClick={onNewConversation}>
+          <span className="new-chat-button__icon" aria-hidden="true">
+            <PlusIcon size={18} />
+          </span>
+          <span>New chat</span>
+        </button>
 
-      <label className="sidebar__search">
-        <SearchIcon size={17} />
-        <span className="visually-hidden">Search conversations</span>
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Find a chat"
-          aria-label="Find a chat"
-        />
-      </label>
+        <label className="sidebar__search">
+          <SearchIcon size={17} />
+          <span className="visually-hidden">Search conversations</span>
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Find a chat"
+            aria-label="Find a chat"
+          />
+        </label>
+      </div>
 
       <div className="sidebar__section" aria-label="Conversation list">
         {actionError !== null && (
@@ -505,16 +572,26 @@ export function Sidebar({
           <p className="sidebar__state">No active conversations. Open Archived to restore one.</p>
         )}
         {pinned.length > 0 && (
-          <>
-            <h2 className="sidebar__heading">Pinned</h2>
+          <section className="sidebar__group" aria-label="Pinned conversations">
+            <h2 className="sidebar__heading">
+              Pinned
+              <span className="sidebar__count" aria-hidden="true">
+                {pinned.length}
+              </span>
+            </h2>
             <ul className="conversation-list">{pinned.map(renderRow)}</ul>
-          </>
+          </section>
         )}
         {recent.length > 0 && (
-          <>
-            {pinned.length > 0 && <h2 className="sidebar__heading">Recent</h2>}
+          <section className="sidebar__group" aria-label="Recent conversations">
+            <h2 className="sidebar__heading">
+              Recent
+              <span className="sidebar__count" aria-hidden="true">
+                {recent.length}
+              </span>
+            </h2>
             <ul className="conversation-list">{recent.map(renderRow)}</ul>
-          </>
+          </section>
         )}
         {conversationsState === "ready" && archivedConversations.length > 0 && (
           <section className="sidebar__archived" aria-label="Archived conversations">
@@ -683,6 +760,20 @@ export function Sidebar({
         )}
         <p className="sidebar__footnote">Droid for Windows · {hostState.status === "ready" ? hostState.appInfo.platform : "local"}</p>
       </div>
+      {!isCompact && (onSidebarWidthChange !== undefined || onSidebarWidthCommit !== undefined) && (
+        <div
+          className="sidebar__resizer"
+          role="separator"
+          aria-label="Resize sidebar"
+          aria-orientation="vertical"
+          aria-valuemin={220}
+          aria-valuemax={360}
+          aria-valuenow={liveWidth}
+          tabIndex={0}
+          onPointerDown={startResize}
+          onKeyDown={resizeWithKeyboard}
+        />
+      )}
     </aside>
   );
 }

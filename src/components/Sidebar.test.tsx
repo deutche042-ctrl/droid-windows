@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 import { Sidebar } from "./Sidebar";
@@ -257,6 +257,50 @@ describe("Sidebar conversation actions", () => {
     await waitFor(() => expect(onSetConversationPinned).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("resizes the sidebar by keyboard and pointer within bounds and hides the handle in compact mode", () => {
+    const onSidebarWidthChange = vi.fn();
+    const onSidebarWidthCommit = vi.fn();
+    const { unmount } = renderSidebar({
+      sidebarWidth: 264,
+      onSidebarWidthChange,
+      onSidebarWidthCommit,
+    });
+    const handle = screen.getByRole("separator", { name: "Resize sidebar" });
+    expect(handle).toHaveAttribute("aria-valuenow", "264");
+    expect(handle).toHaveAttribute("aria-valuemin", "220");
+    expect(handle).toHaveAttribute("aria-valuemax", "360");
+
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(276);
+    expect(onSidebarWidthCommit).toHaveBeenLastCalledWith(276);
+    expect(handle).toHaveAttribute("aria-valuenow", "276");
+
+    for (let step = 0; step < 12; step += 1) {
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+    }
+    expect(handle).toHaveAttribute("aria-valuenow", "220");
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(220);
+    expect(onSidebarWidthCommit).toHaveBeenLastCalledWith(220);
+
+    act(() => {
+      handle.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 220 }));
+    });
+    act(() => {
+      window.dispatchEvent(new MouseEvent("pointermove", { clientX: 310 }));
+    });
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(310);
+    act(() => {
+      window.dispatchEvent(new MouseEvent("pointerup", { clientX: 500 }));
+    });
+    expect(onSidebarWidthChange).toHaveBeenLastCalledWith(360);
+    expect(onSidebarWidthCommit).toHaveBeenLastCalledWith(360);
+    expect(handle).toHaveAttribute("aria-valuenow", "360");
+    unmount();
+
+    renderSidebar({ isCompact: true, onSidebarWidthChange, onSidebarWidthCommit });
+    expect(screen.queryByRole("separator", { name: "Resize sidebar" })).not.toBeInTheDocument();
   });
 
   it("groups pinned and recent conversations, filters them and keeps archived rows separate", () => {
