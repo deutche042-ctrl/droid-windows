@@ -116,6 +116,34 @@ jobs:
             throw 'CI must declare least-privilege contents: read permissions.'
           }
 
+          $brandAssets = @(
+            'brand/android/ic_launcher_background.xml',
+            'brand/android/ic_launcher_foreground.xml',
+            'brand/android/ic_logo.xml',
+            'public/droid-icon.svg',
+            'public/droid-logo.svg',
+            'src-tauri/icons/32x32.png',
+            'src-tauri/icons/128x128.png',
+            'src-tauri/icons/icon.ico'
+          )
+          foreach ($asset in $brandAssets) {
+            if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) {
+              throw "Missing required brand asset: $asset"
+            }
+            if ((Get-Item -LiteralPath $asset).Length -le 0) {
+              throw "Required brand asset is empty: $asset"
+            }
+          }
+          python scripts/generate-brand-icons.py --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tauriConfig = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+          foreach ($icon in $tauriConfig.bundle.icon) {
+            $iconPath = Join-Path 'src-tauri' $icon
+            if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+              throw "tauri.conf.json references a missing bundle icon: $icon"
+            }
+          }
+
           Write-Host 'Phase 0 repository checks passed.'
 
   detect_app:
