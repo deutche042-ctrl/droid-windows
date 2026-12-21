@@ -143,6 +143,59 @@ describe("SettingsModal", () => {
     expect(await screen.findByRole("button", { name: "Take Control" })).toBeInTheDocument();
   });
 
+  it("shows CUA diagnostics and preserves the previous state when Take Control fails", async () => {
+    getCuaStatusMock.mockResolvedValue({
+      available: false,
+      suspended: false,
+      sessionActive: false,
+      calls: 4,
+      timeouts: 1,
+      restarts: 2,
+      lease: null,
+      lastCall: { action: "click", ok: false, elapsedMs: 91 },
+      lastError: {
+        code: "driver_unavailable",
+        stage: "validate",
+        action: "click",
+        fatal: false,
+        message: "CUA error [driver_unavailable] during validate (action=click): CUA driver is not available.",
+      },
+    });
+    takeControlMock.mockRejectedValueOnce(new Error("Desktop control is busy: run-a owns the lease."));
+    renderModal();
+    await screen.findByRole("radio", { name: "System" });
+    fireEvent.click(screen.getByRole("button", { name: /Desktop control/ }));
+    expect(await screen.findByText("CUA driver not detected")).toBeInTheDocument();
+    expect(screen.getByText(/Persistent driver session active|No active driver session/)).toBeInTheDocument();
+    expect(screen.getByText(/4 actions recorded/)).toBeInTheDocument();
+    expect(screen.getByText(/1 timed out/)).toBeInTheDocument();
+    expect(screen.getByText(/2 restarts/)).toBeInTheDocument();
+    expect(screen.getByText(/Last action: click failed in 91 ms/)).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Last desktop-control error: CUA error \[driver_unavailable\]/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Take Control" }));
+    await waitFor(() => expect(takeControlMock).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/Desktop control is busy: run-a owns the lease\./)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Take Control" })).toBeInTheDocument();
+    expect(screen.queryByText(/Take Control active/)).not.toBeInTheDocument();
+  });
+
+  it("surfaces a read-only log directory in Runtime diagnostics", async () => {
+    renderModal({
+      health: {
+        status: "degraded",
+        application: "droid-windows",
+        logDirectory: "C:\\ReadOnly\\Droid\\logs",
+        logWritable: false,
+      },
+    });
+    await screen.findByRole("radio", { name: "System" });
+    fireEvent.click(screen.getByRole("button", { name: /Runtime & diagnostics/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Logs cannot be written to C:\\ReadOnly\\Droid\\logs. Check folder permissions, then restart Droid.",
+    );
+  });
+
   it("falls back to safe defaults and shows an alert when settings fail to load", async () => {
     getSettingsMock.mockRejectedValueOnce(new Error("Settings storage unavailable"));
     renderModal();

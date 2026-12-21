@@ -64,6 +64,7 @@ export default function App({ service: injectedService }: AppProps = {}) {
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [control, setControl] = useState<ControlState>(initialControlState);
+  const [controlError, setControlError] = useState<string | null>(null);
   const controlSeqRef = useRef(0);
   const [service] = useState<ChatService>(() => injectedService ?? createDefaultChatService());
   const controller = useChatController(service);
@@ -241,6 +242,7 @@ export default function App({ service: injectedService }: AppProps = {}) {
   );
 
   const handleTakeControl = useCallback((): void => {
+    setControlError(null);
     void takeControl()
       .then((result) => {
         if (typeof result.seq === "number") {
@@ -248,12 +250,14 @@ export default function App({ service: injectedService }: AppProps = {}) {
         }
         setControl((current) => applyControlStateEvent(current, { suspended: true, active: false }));
       })
-      .catch(() => {
-        // Host unavailable; state remains unchanged.
+      .catch((error: unknown) => {
+        // Keep the current control state and tell the user why the change failed.
+        setControlError(`Could not take desktop control: ${formatIpcError(error)}`);
       });
   }, []);
 
   const handleResumeControl = useCallback((): void => {
+    setControlError(null);
     void resumeControl()
       .then((result) => {
         if (typeof result.seq === "number") {
@@ -261,8 +265,8 @@ export default function App({ service: injectedService }: AppProps = {}) {
         }
         setControl((current) => applyControlStateEvent(current, { suspended: false, active: false }));
       })
-      .catch(() => {
-        // Host unavailable; state remains unchanged.
+      .catch((error: unknown) => {
+        setControlError(`Could not return desktop control: ${formatIpcError(error)}`);
       });
   }, []);
 
@@ -354,6 +358,11 @@ export default function App({ service: injectedService }: AppProps = {}) {
             <p className="topbar__subtitle">{subtitle}</p>
           </div>
           <div className="topbar__actions">
+            {controlError !== null && (
+              <span className="control-error" role="alert" title={controlError}>
+                {controlError}
+              </span>
+            )}
             {controlSuspended && (
               <>
                 <span className="control-chip" role="status">

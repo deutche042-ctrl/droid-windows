@@ -2365,6 +2365,25 @@ a:focus-visible {
   font: 400 var(--droid-type-body-small) var(--droid-font-ui);
 }
 
+.settings-hint--error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
+.settings-cua-status,
+.settings-cua-diagnostics {
+  display: grid;
+  gap: 4px;
+}
+
+.control-error {
+  max-width: min(260px, 42vw);
+  color: var(--danger);
+  font: 600 var(--droid-type-body-small) var(--droid-font-ui);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
 .settings-choice-row {
   display: flex;
   flex-wrap: wrap;
@@ -2798,3 +2817,5 @@ a:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+

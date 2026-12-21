@@ -138,4 +138,25 @@ describe("App desktop-control state", () => {
     });
     expect(document.querySelector(".app-layout")).not.toHaveClass("app-layout--control-suspended");
   });
+
+  it("surfaces a Take Control IPC failure without faking suspension", async () => {
+    const defaultInvoke = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "cua_take_control") {
+        throw new Error("Desktop control is busy: run-a owns the lease.");
+      }
+      return defaultInvoke?.(command);
+    });
+    const { service } = createFakeChatService();
+    render(<App service={service} />);
+    await screen.findByRole("heading", { level: 1, name: "Droid" });
+    await waitFor(() => expect(mocks.listeners.has("control-state")).toBe(true));
+    emitControl({ active: true, runId: "run-a", conversationId: "conv-a", seq: 1 });
+    fireEvent.click(await screen.findByRole("button", { name: "Take Control" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not take desktop control: Desktop control is busy: run-a owns the lease.",
+    );
+    expect(screen.getByRole("button", { name: "Take Control" })).toBeInTheDocument();
+    expect(screen.queryByText("You have control")).not.toBeInTheDocument();
+  });
 });

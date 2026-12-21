@@ -204,6 +204,7 @@ export function SettingsModal({
   const control = async (suspend: boolean): Promise<void> => {
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       if (suspend) {
         await takeControl();
@@ -473,6 +474,36 @@ export function SettingsModal({
                         </button>
                       )}
                     </div>
+                    {cua?.lastError && (
+                      <p className="settings-hint settings-hint--error" role="alert">
+                        Last desktop-control error: {cua.lastError.message}
+                      </p>
+                    )}
+                    {(cua?.calls !== undefined ||
+                      cua?.timeouts !== undefined ||
+                      cua?.lastCall ||
+                      cua?.lease ||
+                      cua?.sessionActive !== undefined) && (
+                      <div className="settings-cua-diagnostics">
+                        <p className="settings-hint">
+                          {cua.sessionActive ? "Persistent driver session active" : "No active driver session"}
+                          {typeof cua.calls === "number" ? ` · ${cua.calls} actions recorded` : ""}
+                          {typeof cua.timeouts === "number" ? ` · ${cua.timeouts} timed out` : ""}
+                          {typeof cua.restarts === "number" ? ` · ${cua.restarts} restarts` : ""}
+                        </p>
+                        {cua.lease && (
+                          <p className="settings-hint">
+                            Task lease held by run {cua.lease.runId} ({cua.lease.actions} actions).
+                          </p>
+                        )}
+                        {cua.lastCall && (
+                          <p className="settings-hint">
+                            Last action: {cua.lastCall.action} {cua.lastCall.ok ? "succeeded" : "failed"} in{" "}
+                            {cua.lastCall.elapsedMs} ms.
+                          </p>
+                        )}
+                      </div>
+                    )}
                     {runtime?.state === "ready" && (
                       <p className="settings-hint">
                         Tip: when Droid is using the desktop, the edge of the window glows periwinkle and Take Control
@@ -520,6 +551,11 @@ export function SettingsModal({
                       </div>
                     </dl>
                     {runtime?.message && <p className="settings-hint">{runtime.message}</p>}
+                    {health && !health.logWritable && (
+                      <p className="settings-hint settings-hint--error" role="alert">
+                        Logs cannot be written to {health.logDirectory}. Check folder permissions, then restart Droid.
+                      </p>
+                    )}
                   </div>
                 )}
 
