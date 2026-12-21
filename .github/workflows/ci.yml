@@ -539,6 +539,17 @@ jobs:
           if ($installer.Count -ne 1) {
             throw "Expected one installer in artifacts, found $($installer.Count)."
           }
+          $checksumFile = Join-Path 'artifacts' 'SHA256SUMS.txt'
+          if (-not (Test-Path -LiteralPath $checksumFile -PathType Leaf)) {
+            throw 'Installer checksum file artifacts/SHA256SUMS.txt is missing.'
+          }
+          $checksumLine = ((Get-Content -Raw -LiteralPath $checksumFile) -replace '^\uFEFF', '').Trim()
+          $actualHash = (Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedChecksum = "$actualHash  $($installer[0].Name)"
+          if ($checksumLine -ne $expectedChecksum) {
+            throw "Installer checksum verification failed: file has '$checksumLine', expected '$expectedChecksum'."
+          }
+          Write-Host "Installer artifact checksum verified: $actualHash"
           $installProcess = Start-Process -FilePath $installer[0].FullName -ArgumentList '/S' -Wait -PassThru
           if ($installProcess.ExitCode -ne 0) {
             throw "Silent NSIS install failed with exit code $($installProcess.ExitCode)."
@@ -578,6 +589,46 @@ jobs:
           }
           $installRoot = Split-Path -Parent $droidExe
           Write-Host "Installed Droid at $installRoot"
+
+          $versionInfo = (Get-Item -LiteralPath $droidExe).VersionInfo
+          Write-Host ("Installed executable metadata: ProductName={0}; FileVersion={1}; ProductVersion={2}" -f $versionInfo.ProductName, $versionInfo.FileVersion, $versionInfo.ProductVersion)
+          if ($versionInfo.ProductName -notmatch 'Droid') {
+            throw "Installed executable reported unexpected ProductName: $($versionInfo.ProductName)"
+          }
+          if ($versionInfo.FileVersion -notmatch '^0\.1\.0') {
+            throw "Installed executable reported unexpected FileVersion: $($versionInfo.FileVersion)"
+          }
+
+          $startMenuRoot = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+          $droidShortcuts = @(
+            Get-ChildItem -LiteralPath $startMenuRoot -Recurse -File -Filter 'Droid*.lnk' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match '^Droid.*\.lnk$' }
+          )
+          if ($droidShortcuts.Count -lt 1) {
+            throw 'Expected a Droid Start Menu shortcut after silent NSIS install, but none was found.'
+          }
+          $wshShell = New-Object -ComObject WScript.Shell
+          $installedTarget = [System.IO.Path]::GetFullPath($droidExe)
+          $shortcutMatched = $false
+          foreach ($shortcutFile in $droidShortcuts) {
+            $link = $wshShell.CreateShortcut($shortcutFile.FullName)
+            if (-not $link.TargetPath) { continue }
+            $targetPath = [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($link.TargetPath))
+            if ($targetPath -ine $installedTarget) { continue }
+            $shortcutMatched = $true
+            $iconLocation = ($link.IconLocation -replace ',\s*-?\d+$', '').Trim()
+            if ($iconLocation) {
+              $iconPath = [System.IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($iconLocation))
+              if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
+                throw "Start Menu shortcut points at missing icon: $iconLocation"
+              }
+            }
+            Write-Host "Start Menu shortcut verified: $($shortcutFile.FullName) -> $targetPath"
+            break
+          }
+          if (-not $shortcutMatched) {
+            throw "No Droid Start Menu shortcut targets the installed executable: $installedTarget"
+          }
 
           $requiredInstalled = @(
             'pi-runtime/node/node.exe',
