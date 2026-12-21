@@ -58,6 +58,20 @@ def _attr(element: ET.Element, name: str, default: str | None = None) -> str | N
     return default
 
 
+def parse_dimension(value: str | None, default: float = 0.0) -> float:
+    """Parse an Android vector dimension such as ``108dp``, ``24px`` or ``24``."""
+    if value is None:
+        return default
+    text = value.strip().lower()
+    if not text:
+        return default
+    for suffix in ("dip", "dp", "px", "sp"):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+            break
+    return float(text)
+
+
 def parse_color(value: str) -> tuple[int, int, int, int]:
     """Parse Android ``#RGB``, ``#ARGB``, ``#RRGGBB`` or ``#AARRGGBB``."""
     text = value.strip().lstrip("#")
@@ -141,10 +155,10 @@ def load_vector(path: Path) -> AndroidVector:
         raise ValueError(f"{path} is not an Android <vector> drawable")
     vector = AndroidVector(
         name=path.stem,
-        width=float(_attr(root, "width", "0") or 0),
-        height=float(_attr(root, "height", "0") or 0),
-        viewport_width=float(_attr(root, "viewportWidth", "0") or 0),
-        viewport_height=float(_attr(root, "viewportHeight", "0") or 0),
+        width=parse_dimension(_attr(root, "width", "0") or "0"),
+        height=parse_dimension(_attr(root, "height", "0") or "0"),
+        viewport_width=parse_dimension(_attr(root, "viewportWidth", "0") or "0"),
+        viewport_height=parse_dimension(_attr(root, "viewportHeight", "0") or "0"),
     )
     for child in root:
         if _local(child.tag) != "path":
@@ -155,7 +169,7 @@ def load_vector(path: Path) -> AndroidVector:
         item = VectorPath(
             path_data=path_data,
             fill_type=_attr(child, "fillType", "nonZero") or "nonZero",
-            stroke_width=float(_attr(child, "strokeWidth", "0") or 0),
+            stroke_width=parse_dimension(_attr(child, "strokeWidth", "0")),
             stroke_line_cap=_attr(child, "strokeLineCap", "butt") or "butt",
             stroke_line_join=_attr(child, "strokeLineJoin", "miter") or "miter",
         )
