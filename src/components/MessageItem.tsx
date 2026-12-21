@@ -114,7 +114,7 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
     <article className={classes} data-role={message.role} aria-label={`${roleLabel} message`}>
       {isAssistant && !compact && (
         <div className="message__avatar">
-          <Dash size={34} feel={isStreaming ? "thinking" : isError ? "oops" : "content"} />
+          <Dash size={34} feel={isStreaming ? "thinking" : isError ? "confused" : "content"} />
         </div>
       )}
       <div className="message__body">

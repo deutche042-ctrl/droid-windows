@@ -8,11 +8,13 @@ export type DashFeelName =
   | "idle"
   | "happy"
   | "excited"
+  | "love"
   | "curious"
   | "reading"
   | "listening"
   | "thinking"
   | "confused"
+  | "surprised"
   | "focused"
   | "working"
   | "looking"
@@ -20,13 +22,35 @@ export type DashFeelName =
   | "scrolling"
   | "waiting"
   | "searching"
+  | "straining"
   | "needs_you"
   | "driving"
+  | "shy"
   | "oops"
+  | "sleepy"
+  | "asleep"
+  | "celebrate"
   | "content";
 
-export type ScanMode = "none" | "work" | "read" | "sweep" | "scroll" | "drift";
+export type ScanMode = "none" | "work" | "read" | "sweep" | "scroll" | "caret" | "drift";
 export type EnterKind = "none" | "hop" | "hop2" | "start";
+
+/** Android `Work` actions that select a working feel (see `workFeel`). */
+export type DashWork =
+  | "think"
+  | "look"
+  | "open"
+  | "type"
+  | "scroll"
+  | "wait"
+  | "read"
+  | "web"
+  | "write"
+  | "tap"
+  | "back"
+  | "run";
+
+export type DashOutcome = "done" | "failed" | "stopped" | "asks";
 
 export interface Feel {
   name: string;
@@ -49,6 +73,8 @@ export interface Feel {
   curl: number;
   length: number;
   glow: number;
+  /** Lit by the user's voice while listening. */
+  pulse: boolean;
   tick: number;
   blush: number;
   call: boolean;
@@ -77,6 +103,7 @@ function feel(name: string, partial: Partial<Feel> = {}): Feel {
     curl: 0.5,
     length: 1,
     glow: 0,
+    pulse: false,
     tick: 0,
     blush: 0,
     call: false,
@@ -110,6 +137,16 @@ export const FEELS: Record<DashFeelName, Feel> = {
     glances: false,
     enter: "hop",
   }),
+  love: feel("LOVE", {
+    open: 0.9,
+    smile: 0.85,
+    blush: 1,
+    glow: 0.5,
+    stretch: 1.02,
+    antenna: 0.05,
+    curl: 0.3,
+    glances: false,
+  }),
   curious: feel("CURIOUS", {
     size: 1.06,
     asym: 0.09,
@@ -137,6 +174,7 @@ export const FEELS: Record<DashFeelName, Feel> = {
     antenna: 0,
     curl: 0.12,
     glow: 0.4,
+    pulse: true,
     stretch: 1.02,
     glances: false,
   }),
@@ -162,6 +200,15 @@ export const FEELS: Record<DashFeelName, Feel> = {
     antenna: -0.25,
     curl: -1,
     glances: false,
+  }),
+  surprised: feel("SURPRISED", {
+    size: 1.18,
+    stretch: 1.07,
+    antenna: 0,
+    curl: 0,
+    length: 1.1,
+    glances: false,
+    enter: "start",
   }),
   focused: feel("FOCUSED", {
     open: 0.64,
@@ -197,7 +244,7 @@ export const FEELS: Record<DashFeelName, Feel> = {
   typing: feel("TYPING", {
     open: 0.82,
     lookY: 0.72,
-    scan: "sweep",
+    scan: "caret",
     scanX: 0.45,
     antenna: 0.45,
     curl: 0.6,
@@ -235,6 +282,14 @@ export const FEELS: Record<DashFeelName, Feel> = {
     stretch: 1.02,
     glances: false,
   }),
+  straining: feel("STRAINING", {
+    open: 0.2,
+    smile: -0.25,
+    stretch: 0.95,
+    antenna: 0.15,
+    curl: 0.6,
+    glances: false,
+  }),
   needs_you: feel("NEEDS_YOU", {
     size: 1.12,
     lookY: -0.25,
@@ -252,6 +307,19 @@ export const FEELS: Record<DashFeelName, Feel> = {
     antenna: 0.35,
     curl: 0.9,
     stretch: 0.98,
+    glances: false,
+  }),
+  shy: feel("SHY", {
+    open: 0.8,
+    size: 0.94,
+    lookX: -0.7,
+    lookY: 0.6,
+    tilt: -0.08,
+    lean: -0.03,
+    blush: 0.85,
+    stretch: 0.97,
+    antenna: 0.9,
+    curl: 0.8,
     glances: false,
   }),
   oops: feel("OOPS", {
@@ -276,7 +344,108 @@ export const FEELS: Record<DashFeelName, Feel> = {
     stretch: 1.02,
     glances: false,
   }),
+  sleepy: feel("SLEEPY", {
+    open: 0.36,
+    smile: -0.25,
+    lookY: 0.35,
+    sway: 0.04,
+    depth: 1.8,
+    stretch: 0.96,
+    antenna: 0.95,
+    curl: 0.85,
+    glances: false,
+  }),
+  asleep: feel("ASLEEP", {
+    open: 0,
+    smile: -0.6,
+    depth: 2.2,
+    stretch: 0.94,
+    antenna: 1.05,
+    curl: 0.8,
+    glances: false,
+  }),
+  celebrate: feel("CELEBRATE", {
+    smile: 0.85,
+    blush: 0.6,
+    glow: 0.6,
+    size: 1.04,
+    stretch: 1.04,
+    antenna: 0,
+    curl: 0.15,
+    glances: false,
+    enter: "hop2",
+  }),
 };
+
+/** Android `Feel.of`: case-insensitive name with `needs-you` or `needs_you`. */
+export function feelByName(name: string): Feel | null {
+  const normalized = name.trim().replace(/-/g, "_").toLowerCase();
+  return (Object.prototype.hasOwnProperty.call(FEELS, normalized)
+    ? FEELS[normalized as DashFeelName]
+    : null) ?? null;
+}
+
+/** Android `Work.feel()`. */
+export function workFeel(work: DashWork): DashFeelName {
+  switch (work) {
+    case "think":
+      return "thinking";
+    case "look":
+    case "open":
+      return "looking";
+    case "type":
+      return "typing";
+    case "scroll":
+      return "scrolling";
+    case "wait":
+      return "waiting";
+    case "read":
+      return "reading";
+    case "web":
+      return "searching";
+    case "write":
+      return "focused";
+    case "tap":
+    case "back":
+    case "run":
+      return "working";
+  }
+}
+
+/**
+ * Android `chatFeel`: what a chat's Dash shows at a glance.
+ * Wait-for-user wins while working; a finished turn falls back to mood, then outcome.
+ */
+export function feelForChatState(state: {
+  working?: boolean;
+  work?: DashWork | null;
+  outcome?: DashOutcome | null;
+  mood?: DashFeelName | null;
+  waiting?: boolean;
+}): DashFeelName {
+  if (state.working && state.waiting) {
+    return "needs_you";
+  }
+  if (state.working) {
+    return state.work != null ? workFeel(state.work) : "thinking";
+  }
+  if (state.outcome === "failed") {
+    return "confused";
+  }
+  if (state.outcome === "stopped") {
+    return "idle";
+  }
+  if (state.mood != null) {
+    return state.mood;
+  }
+  if (state.outcome === "asks") {
+    return "needs_you";
+  }
+  if (state.outcome === "done") {
+    return "happy";
+  }
+  return "idle";
+}
 
 export function feelForAgentState(state: {
   running?: boolean;
@@ -285,24 +454,33 @@ export function feelForAgentState(state: {
   stopped?: boolean;
   streaming?: boolean;
   waiting?: boolean;
+  work?: DashWork | null;
+  takeover?: boolean;
+  completed?: boolean;
 }): DashFeelName {
   if (state.error) {
-    return "oops";
+    return "confused";
+  }
+  if (state.takeover) {
+    return "driving";
   }
   if (state.waiting) {
     return "needs_you";
   }
   if (state.toolActive) {
-    return "working";
+    return state.work != null ? workFeel(state.work) : "working";
   }
   if (state.streaming) {
-    return "thinking";
+    return workFeel(state.work ?? "think");
   }
   if (state.running) {
-    return "working";
+    return state.work != null ? workFeel(state.work) : "working";
   }
   if (state.stopped) {
     return "idle";
+  }
+  if (state.completed) {
+    return "happy";
   }
   return "idle";
 }
@@ -532,8 +710,9 @@ export class DashRig {
     }
   }
 
-  setFeelByName(name: DashFeelName): void {
-    this.setFeel(FEELS[name]);
+  setFeelByName(name: DashFeelName | string): void {
+    const next = feelByName(name) ?? FEELS.idle;
+    this.setFeel(next);
   }
 
   private enter(f: Feel): void {
@@ -573,10 +752,18 @@ export class DashRig {
     }
     if (
       this.feelState !== FEELS.listening &&
+      this.feelState !== FEELS.asleep &&
       this.feelState !== FEELS.driving
     ) {
       this.poked = 0.9;
     }
+  }
+
+  /** Android `beat`: show a feel for a short time, then return to the current one. */
+  beat(feel: Feel, secs: number): void {
+    this.beatFeel = feel;
+    this.beatFor = secs;
+    this.enter(feel);
   }
 
   nod(): void {
@@ -601,6 +788,7 @@ export class DashRig {
       this.poked <= 0 &&
       this.beatFor <= 0 &&
       this.sayFor <= 0 &&
+      !this.shows.pulse &&
       !this.shows.call
     );
   }
@@ -675,7 +863,7 @@ export class DashRig {
     this.breath +=
       dt *
       TAU *
-      (this.feelState.name === "EXCITED" ? 0.38 : 0.24);
+      (this.feelState.name === "ASLEEP" ? 0.16 : this.feelState.name === "EXCITED" ? 0.38 : 0.24);
     this.glance -= dt;
     if (this.glance <= 0) {
       this.glance = 1.6 + Math.random() * 3;
@@ -777,6 +965,11 @@ export class DashRig {
           (q < 0.72
             ? mix(-1, 1, smooth(0, 0.72, q))
             : mix(1, -1, smooth(0.72, 1, q)));
+      } else if (f.scan === "caret") {
+        const q = (t % 2.6) / 2.6;
+        lx +=
+          f.scanX *
+          (q < 0.8 ? mix(-1, 1, q / 0.8) : mix(1, -1, smooth(0.8, 1, q)));
       } else if (f.scan === "drift") {
         lx += 0.12 * Math.sin(t * 0.9);
         ly += 0.08 * Math.sin(t * 1.3 + 1);
@@ -806,8 +999,9 @@ export class DashRig {
       if (f.call) {
         st += 0.015 * Math.sin(T * 2.2);
       }
-      st += 0.03 * energy * Math.sin(T * 4.2);
-      tl += 0.02 * energy * Math.sin(T * 3.1 + 0.5);
+    }
+    if (f.pulse) {
+      st += 0.05 * energy;
     }
     if (this.sayFor > 0) {
       ln *= 0.3;
@@ -831,7 +1025,12 @@ export class DashRig {
     this.length.set(f.length + 0.12 * this.callE);
 
     let gl = f.glow;
-    if (f.tick > 0) {
+    if (f.pulse) {
+      gl =
+        0.3 +
+        0.7 *
+          (this.calm ? energy : Math.max(energy, 0.18 + 0.12 * Math.sin(T * 2.4)));
+    } else if (f.tick > 0) {
       gl = this.calm
         ? 0.3
         : 0.12 +
