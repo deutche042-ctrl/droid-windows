@@ -12,6 +12,12 @@ export interface CuaStatus {
   available: boolean;
   suspended: boolean;
   version?: string | null;
+  sessionActive?: boolean;
+  sessionsStarted?: number;
+  restarts?: number;
+  calls?: number;
+  controlSeq?: number;
+  lease?: { runId: string; conversationId: string; actions: number } | null;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -46,10 +52,10 @@ export function getCuaStatus(): Promise<CuaStatus> {
   }
 }
 
-export function takeControl(): Promise<{ suspended: boolean }> {
-  return invoke<{ suspended: boolean }>("cua_take_control");
+export function takeControl(): Promise<{ suspended: boolean; seq?: number }> {
+  return invoke<{ suspended: boolean; seq?: number }>("cua_take_control");
 }
 
-export function resumeControl(): Promise<{ suspended: boolean }> {
-  return invoke<{ suspended: boolean }>("cua_resume");
+export function resumeControl(): Promise<{ suspended: boolean; seq?: number }> {
+  return invoke<{ suspended: boolean; seq?: number }>("cua_resume");
 }

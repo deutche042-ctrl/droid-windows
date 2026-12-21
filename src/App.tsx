@@ -21,6 +21,14 @@ import {
   resumeControl,
   takeControl,
 } from "./lib/settings";
+import {
+  applyControlStateEvent,
+  initialControlState,
+  nextControlSeq,
+  shouldApplyControlEvent,
+  type ControlState,
+  type ControlStateEvent,
+} from "./lib/controlState";
 import { setThemePreference } from "./lib/theme";
 
 function logSafely(level: FrontendLogLevel, event: string, message: string): void {
@@ -55,10 +63,19 @@ export default function App({ service: injectedService }: AppProps = {}) {
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [approvalBusy, setApprovalBusy] = useState(false);
-  const [controlActive, setControlActive] = useState(false);
-  const [controlSuspended, setControlSuspended] = useState(false);
+  const [control, setControl] = useState<ControlState>(initialControlState);
+  const controlSeqRef = useRef(0);
   const [service] = useState<ChatService>(() => injectedService ?? createDefaultChatService());
   const controller = useChatController(service);
+  const controlActive = control.active;
+  const controlSuspended = control.suspended;
+  const applyControlEvent = useCallback((payload: ControlStateEvent): void => {
+    if (!shouldApplyControlEvent(controlSeqRef.current, payload)) {
+      return;
+    }
+    controlSeqRef.current = nextControlSeq(controlSeqRef.current, payload);
+    setControl((current) => applyControlStateEvent(current, payload));
+  }, []);
 
   useEffect(() => {
     setSidebarOpen(!isCompact);
@@ -116,13 +133,8 @@ export default function App({ service: injectedService }: AppProps = {}) {
           return;
         }
         stops.push(stopApprovalSettled);
-        const stopControl = await listen<{ active?: boolean; suspended?: boolean }>("control-state", (event) => {
-          if (typeof event.payload.active === "boolean") {
-            setControlActive(event.payload.active);
-          }
-          if (typeof event.payload.suspended === "boolean") {
-            setControlSuspended(event.payload.suspended);
-          }
+        const stopControl = await listen<ControlStateEvent>("control-state", (event) => {
+          applyControlEvent(event.payload);
         });
         if (!active) {
           stopControl();
@@ -140,7 +152,7 @@ export default function App({ service: injectedService }: AppProps = {}) {
         stop();
       }
     };
-  }, []);
+  }, [applyControlEvent]);
 
   useEffect(() => {
     let active = true;
@@ -230,9 +242,11 @@ export default function App({ service: injectedService }: AppProps = {}) {
 
   const handleTakeControl = useCallback((): void => {
     void takeControl()
-      .then(() => {
-        setControlSuspended(true);
-        setControlActive(false);
+      .then((result) => {
+        if (typeof result.seq === "number") {
+          controlSeqRef.current = Math.max(controlSeqRef.current, result.seq);
+        }
+        setControl((current) => applyControlStateEvent(current, { suspended: true, active: false }));
       })
       .catch(() => {
         // Host unavailable; state remains unchanged.
@@ -241,8 +255,11 @@ export default function App({ service: injectedService }: AppProps = {}) {
 
   const handleResumeControl = useCallback((): void => {
     void resumeControl()
-      .then(() => {
-        setControlSuspended(false);
+      .then((result) => {
+        if (typeof result.seq === "number") {
+          controlSeqRef.current = Math.max(controlSeqRef.current, result.seq);
+        }
+        setControl((current) => applyControlStateEvent(current, { suspended: false, active: false }));
       })
       .catch(() => {
         // Host unavailable; state remains unchanged.

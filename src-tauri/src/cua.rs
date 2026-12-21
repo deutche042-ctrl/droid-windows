@@ -57,6 +57,24 @@ const ALLOWED_ACTIONS: [&str; 21] = [
 const INIT_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// The task currently owning desktop control. The lease is exclusive: a
+/// different run/conversation cannot drive the desktop until the owner
+/// finishes, is cancelled or the user presses Take Control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControlLeaseInfo {
+    pub run_id: String,
+    pub conversation_id: String,
+    pub actions: u64,
+}
+
+/// Result of asking for the task lease. `seq` orders `control-state` events so
+/// the frontend can discard late/duplicate notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseOutcome {
+    pub newly_acquired: bool,
+    pub seq: u64,
+}
+
 /// One MCP call failure. `fatal` marks transport failures that invalidate the
 /// persistent session (write error, timeout, driver exit); driver-level tool
 /// errors leave the session usable.
@@ -267,6 +285,8 @@ pub struct CuaController {
     suspended: Arc<AtomicBool>,
     active_tree: Mutex<Option<Arc<ProcessTree>>>,
     session: Mutex<Option<CuaSession>>,
+    lease: Mutex<Option<ControlLeaseInfo>>,
+    control_seq: AtomicU64,
     call_lock: Mutex<()>,
     sessions_started: AtomicU64,
     session_restarts: AtomicU64,
@@ -280,11 +300,98 @@ impl CuaController {
             suspended: Arc::new(AtomicBool::new(false)),
             active_tree: Mutex::new(None),
             session: Mutex::new(None),
+            lease: Mutex::new(None),
+            control_seq: AtomicU64::new(0),
             call_lock: Mutex::new(()),
             sessions_started: AtomicU64::new(0),
             session_restarts: AtomicU64::new(0),
             calls_total: AtomicU64::new(0),
         }
+    }
+
+    fn next_control_seq(&self) -> u64 {
+        self.control_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn current_control_seq(&self) -> u64 {
+        self.control_seq.load(Ordering::SeqCst)
+    }
+
+    /// Returns the current lease owner, if any.
+    pub fn lease(&self) -> Option<ControlLeaseInfo> {
+        self.lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Acquire (or renew) the exclusive task-scoped desktop-control lease.
+    /// Re-acquiring from the same run/conversation is idempotent and reports
+    /// `newly_acquired = false` so the caller only announces the task once.
+    pub fn acquire_task_lease(
+        &self,
+        run_id: &str,
+        conversation_id: &str,
+    ) -> Result<LeaseOutcome, String> {
+        if run_id.trim().is_empty() || conversation_id.trim().is_empty() {
+            return Err("Desktop control requires an active task.".to_string());
+        }
+        if self.suspended() {
+            return Err(
+                "Desktop control is suspended by Take Control. Wait for the user to return control."
+                    .to_string(),
+            );
+        }
+        let mut guard = self
+            .lease
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(lease) = guard.as_mut() {
+            if lease.run_id == run_id && lease.conversation_id == conversation_id {
+                lease.actions += 1;
+                return Ok(LeaseOutcome {
+                    newly_acquired: false,
+                    seq: self.current_control_seq(),
+                });
+            }
+            return Err(format!(
+                "Desktop control is busy: task {} is already using desktop control. Wait for it to finish or press Take Control.",
+                lease.run_id
+            ));
+        }
+        *guard = Some(ControlLeaseInfo {
+            run_id: run_id.to_string(),
+            conversation_id: conversation_id.to_string(),
+            actions: 1,
+        });
+        let seq = self.next_control_seq();
+        Ok(LeaseOutcome {
+            newly_acquired: true,
+            seq,
+        })
+    }
+
+    /// Release the lease when `run_id` owns it; tears down the persistent driver
+    /// session so task-scoped driver state (cursor/overlay) does not outlive
+    /// the task. Returns the ordering sequence for the `control-state` event.
+    pub fn release_task_lease(&self, run_id: &str) -> Option<u64> {
+        let seq = {
+            let mut guard = self
+                .lease
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let owned = guard
+                .as_ref()
+                .map(|lease| lease.run_id == run_id)
+                .unwrap_or(false);
+            if !owned {
+                return None;
+            }
+            guard.take();
+            self.next_control_seq()
+        };
+        self.shutdown();
+        Some(seq)
     }
 
     pub fn available(&self) -> bool {
@@ -299,22 +406,23 @@ impl CuaController {
         self.suspended.load(Ordering::SeqCst)
     }
 
-    pub fn take_control(&self) {
+    pub fn take_control(&self) -> u64 {
         self.suspended.store(true, Ordering::SeqCst);
-        if let Ok(mut active) = self.active_tree.lock() {
-            if let Some(tree) = active.take() {
-                tree.terminate();
-            }
-        }
-        if let Ok(mut slot) = self.session.lock() {
-            if let Some(mut session) = slot.take() {
-                session.close();
-            }
-        }
+        let seq = {
+            let mut guard = self
+                .lease
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.take();
+            self.next_control_seq()
+        };
+        self.shutdown();
+        seq
     }
 
-    pub fn resume(&self) {
+    pub fn resume(&self) -> u64 {
         self.suspended.store(false, Ordering::SeqCst);
+        self.next_control_seq()
     }
 
     fn session_active(&self) -> bool {
@@ -325,6 +433,13 @@ impl CuaController {
     }
 
     pub fn status(&self) -> Value {
+        let lease = self.lease().map(|lease| {
+            json!({
+                "runId": lease.run_id,
+                "conversationId": lease.conversation_id,
+                "actions": lease.actions,
+            })
+        });
         json!({
             "available": self.available(),
             "suspended": self.suspended(),
@@ -333,6 +448,8 @@ impl CuaController {
             "sessionsStarted": self.sessions_started.load(Ordering::SeqCst),
             "restarts": self.session_restarts.load(Ordering::SeqCst),
             "calls": self.calls_total.load(Ordering::SeqCst),
+            "controlSeq": self.current_control_seq(),
+            "lease": lease,
         })
     }
 
@@ -717,6 +834,64 @@ mod tests {
         let status = controller.status();
         assert_eq!(status["sessionActive"], false);
         assert_eq!(status["suspended"], false);
+    }
+
+    #[test]
+    fn task_lease_is_exclusive_and_released_with_monotonic_sequence() {
+        let controller = CuaController::new(PathBuf::from("missing-cua-driver.exe"));
+        let first = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("lease");
+        assert!(first.newly_acquired);
+        let repeated = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("renew");
+        assert!(!repeated.newly_acquired);
+        assert_eq!(repeated.seq, first.seq);
+        assert_eq!(controller.status()["lease"]["actions"], json!(2));
+        let busy = controller
+            .acquire_task_lease("run-b", "conv-b")
+            .expect_err("exclusive");
+        assert!(busy.contains("busy"));
+        assert!(controller.acquire_task_lease("run-a", "conv-b").is_err());
+        assert!(controller.release_task_lease("run-b").is_none());
+        let released = controller
+            .release_task_lease("run-a")
+            .expect("released");
+        assert!(released > first.seq);
+        assert!(controller.lease().is_none());
+        let second = controller
+            .acquire_task_lease("run-b", "conv-b")
+            .expect("lease after release");
+        assert!(second.newly_acquired);
+        assert!(second.seq > released);
+        assert!(controller.release_task_lease("run-b").is_some());
+        assert!(controller
+            .acquire_task_lease("", "conv")
+            .expect_err("empty run")
+            .contains("active task"));
+    }
+
+    #[test]
+    fn take_control_revokes_lease_and_resume_starts_new_sequence() {
+        let controller = CuaController::new(PathBuf::from("missing-cua-driver.exe"));
+        let lease = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("lease");
+        let took = controller.take_control();
+        assert!(took > lease.seq);
+        assert!(controller.lease().is_none());
+        let blocked = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect_err("suspended");
+        assert!(blocked.contains("suspended"));
+        let resumed = controller.resume();
+        assert!(resumed > took);
+        let next = controller
+            .acquire_task_lease("run-a", "conv-a")
+            .expect("after resume");
+        assert!(next.newly_acquired);
+        assert!(next.seq > resumed);
     }
 
     fn fake_server_script() -> String {

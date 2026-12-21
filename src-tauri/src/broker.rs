@@ -1279,19 +1279,29 @@ fn execute_desktop_control(context: &BrokerContext, args: &Value) -> Result<Vec<
             json!({"action": action, "args": action_args}),
         )?;
     }
-    if let Some(app) = &context.app_handle {
-        let _ = app.emit(
-            "control-state",
-            json!({"active": true, "foreground": policy.foreground, "runId": context.run_id, "conversationId": context.conversation_id, "action": action}),
-        );
+    // The control lease is task-scoped: the first desktop action announces the
+    // whole task as controlling, further calls reuse the same lease without
+    // toggling the glow, and run end / Take Control releases it.
+    let lease = context
+        .cua
+        .acquire_task_lease(&context.run_id, &context.conversation_id)?;
+    if lease.newly_acquired {
+        if let Some(app) = &context.app_handle {
+            let _ = app.emit(
+                "control-state",
+                json!({
+                    "active": true,
+                    "suspended": false,
+                    "foreground": policy.foreground,
+                    "runId": context.run_id,
+                    "conversationId": context.conversation_id,
+                    "action": action,
+                    "seq": lease.seq,
+                }),
+            );
+        }
     }
     let result = context.cua.call_tool(action, &action_args);
-    if let Some(app) = &context.app_handle {
-        let _ = app.emit(
-            "control-state",
-            json!({"active": false, "runId": context.run_id, "conversationId": context.conversation_id}),
-        );
-    }
     result.map(|value| content_blocks(&value))
 }
 
@@ -1682,6 +1692,64 @@ mod tests {
         let error = desktop_scope["error"].as_str().unwrap_or_default();
         assert!(error.contains("Desktop-scope targets are disabled"));
         drop(handle);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn desktop_control_lease_is_task_scoped_and_held_across_calls() {
+        let root = std::env::temp_dir().join(format!(
+            "droid-broker-lease-{}-{}",
+            std::process::id(),
+            crate::store::now_iso().replace(':', "-")
+        ));
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let settings = AppSettings {
+            permission_mode: "full_access".to_string(),
+            ..AppSettings::default()
+        };
+        let cua = Arc::new(CuaController::new(root.join("missing-cua-driver.exe")));
+        let handle = start_broker(
+            workspace,
+            Arc::new(Mutex::new(settings)),
+            Arc::new(ApprovalManager::new()),
+            cua.clone(),
+            None,
+            "run-lease".to_string(),
+            "conv-lease".to_string(),
+        )
+        .expect("broker");
+        let call = || {
+            post_broker(
+                handle.url(),
+                handle.token(),
+                "droid_desktop_control",
+                json!({"action": "list_windows", "args": {}}),
+            )
+        };
+        let first = call();
+        assert_eq!(first.get("ok").and_then(Value::as_bool), Some(false));
+        let lease = cua.lease().expect("lease acquired on first action");
+        assert_eq!(lease.run_id, "run-lease");
+        assert_eq!(lease.conversation_id, "conv-lease");
+        assert_eq!(lease.actions, 1);
+
+        // A second action from the same task keeps the same lease (no toggle).
+        let second = call();
+        assert_eq!(second.get("ok").and_then(Value::as_bool), Some(false));
+        assert_eq!(cua.lease().expect("still held").actions, 2);
+
+        // Any other task is refused while the lease is held.
+        let busy = cua
+            .acquire_task_lease("run-other", "conv-other")
+            .expect_err("lease is exclusive");
+        assert!(busy.contains("busy"));
+
+        // The lease belongs to the run, not the broker handle.
+        drop(handle);
+        assert!(cua.lease().is_some());
+        assert!(cua.release_task_lease("run-lease").is_some());
+        assert!(cua.lease().is_none());
         let _ = fs::remove_dir_all(root);
     }
 

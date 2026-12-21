@@ -263,6 +263,12 @@ fn emit_payload(handle: &Option<AppHandle>, payload: Value) {
     }
 }
 
+fn emit_control_state(handle: &Option<AppHandle>, payload: Value) {
+    if let Some(app) = handle {
+        let _ = app.emit("control-state", payload);
+    }
+}
+
 fn message_event(run_id: &str, conversation_id: &str, message: &ChatMessage) -> Value {
     json!({
         "type": "message",
@@ -578,27 +584,33 @@ impl PiRuntime {
 
     pub fn cua_take_control(&self) -> Value {
         let inner = self.lock();
-        inner.cua.take_control();
+        let revoked = inner.cua.lease();
+        let seq = inner.cua.take_control();
         let app = inner.app_handle.clone();
         drop(inner);
-        if let Some(app) = app {
-            let _ = app.emit("control-state", json!({"active": false, "suspended": true}));
-        }
-        json!({"suspended": true})
+        emit_control_state(
+            &app,
+            json!({
+                "active": false,
+                "suspended": true,
+                "runId": revoked.as_ref().map(|lease| lease.run_id.clone()),
+                "conversationId": revoked.as_ref().map(|lease| lease.conversation_id.clone()),
+                "seq": seq,
+            }),
+        );
+        json!({"suspended": true, "seq": seq})
     }
 
     pub fn cua_resume(&self) -> Value {
         let inner = self.lock();
-        inner.cua.resume();
+        let seq = inner.cua.resume();
         let app = inner.app_handle.clone();
         drop(inner);
-        if let Some(app) = app {
-            let _ = app.emit(
-                "control-state",
-                json!({"active": false, "suspended": false}),
-            );
-        }
-        json!({"suspended": false})
+        emit_control_state(
+            &app,
+            json!({"active": false, "suspended": false, "seq": seq}),
+        );
+        json!({"suspended": false, "seq": seq})
     }
 
     pub fn provider_view(&self) -> ProviderView {
@@ -1417,9 +1429,24 @@ impl PiRuntime {
                 let _ = active.child.wait();
             }
         }
+        // Task end always releases the desktop-control lease (if this run
+        // acquired one) and tears down the task-scoped driver session.
+        let control_released = inner.cua.release_task_lease(&run_id);
         drop(inner);
         let _ = fs::remove_dir_all(&run_dir);
 
+        if let Some(seq) = control_released {
+            emit_control_state(
+                &handle,
+                json!({
+                    "active": false,
+                    "suspended": false,
+                    "runId": &run_id,
+                    "conversationId": &conversation_id,
+                    "seq": seq,
+                }),
+            );
+        }
         if let Some(message) = &final_message {
             emit_payload(&handle, message_event(&run_id, &conversation_id, message));
         }
@@ -1485,6 +1512,7 @@ impl PiRuntime {
 
     pub fn shutdown_all(&self) {
         let mut cleanup: Option<(RunControl, PathBuf)> = None;
+        let mut release_control: Option<(Arc<CuaController>, String, Option<AppHandle>)> = None;
         {
             let mut inner = self.lock();
             if let Some(mut active) = inner.active.take() {
@@ -1494,7 +1522,25 @@ impl PiRuntime {
                 active.tree.terminate();
                 let _ = active.child.kill();
                 let _ = active.child.wait();
+                release_control = Some((
+                    inner.cua.clone(),
+                    active.run_id.clone(),
+                    inner.app_handle.clone(),
+                ));
                 cleanup = Some((active.control.clone(), active.run_dir.clone()));
+            }
+        }
+        if let Some((cua, run_id, handle)) = release_control {
+            if let Some(seq) = cua.release_task_lease(&run_id) {
+                emit_control_state(
+                    &handle,
+                    json!({
+                        "active": false,
+                        "suspended": false,
+                        "runId": run_id,
+                        "seq": seq,
+                    }),
+                );
             }
         }
         if let Some((control, run_dir)) = cleanup {
