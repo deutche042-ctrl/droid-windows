@@ -339,6 +339,7 @@ export function Composer({
             type="button"
             className="icon-button composer__attach"
             aria-label="Attach files"
+            title="Attach files (up to 10 files, 25 MB total)"
             onClick={() => fileInputRef.current?.click()}
             disabled={attachments.length >= MAX_ATTACHMENTS}
           >
@@ -373,7 +374,13 @@ export function Composer({
             aria-busy={busy}
           />
           {busy ? (
-            <button type="button" className="composer__stop" aria-label="Stop generating" onClick={() => void onCancel()}>
+            <button
+              type="button"
+              className="composer__stop"
+              aria-label="Stop generating"
+              title="Stop generating"
+              onClick={() => void onCancel()}
+            >
               <StopIcon size={18} />
             </button>
           ) : (
@@ -381,6 +388,7 @@ export function Composer({
               type="submit"
               className="composer__send"
               aria-label="Send message"
+              title="Send message (Enter)"
               disabled={(draft.trim().length === 0 && attachments.length === 0) || reading}
             >
               <SendIcon size={19} />
@@ -389,7 +397,11 @@ export function Composer({
         </div>
       </div>
       <p className="composer__hint">
-        {reading ? "Reading attachments…" : "Enter to send · Shift+Enter for a new line · Ctrl+K to focus · Drop or paste files"}
+        {reading
+          ? "Reading attachments…"
+          : busy
+            ? "Droid is working… press Stop to cancel"
+            : "Enter to send · Shift+Enter for a new line · Ctrl+K to focus · Drop or paste files"}
       </p>
     </form>
   );

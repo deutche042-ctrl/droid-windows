@@ -84,6 +84,14 @@ function isGroupedWithPrevious(messages: ChatMessage[], index: number): boolean 
   if (previous === undefined || current === undefined) {
     return false;
   }
+  // Streaming, stopped and error rows carry their own state and controls, so
+  // they keep a full avatar/role header instead of collapsing into the
+  // previous assistant message.
+  const stateful = (message: ChatMessage): boolean =>
+    message.status === "streaming" || message.status === "stopped" || message.status === "error";
+  if (stateful(previous) || stateful(current)) {
+    return false;
+  }
   return previous.role === current.role && previous.role === "assistant";
 }
 

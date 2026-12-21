@@ -173,6 +173,24 @@ describe("ChatView", () => {
     expect(activity).toHaveTextContent("Reading notes.txt");
   });
 
+  it("groups consecutive assistant replies but keeps stopped and error rows expanded", () => {
+    renderChat({
+      selectedConversationId: "c1",
+      conversation: conversation([
+        message({ id: "a1", text: "First answer", status: "complete" }),
+        message({ id: "a2", text: "Second answer", status: "complete" }),
+        message({ id: "a3", text: "Interrupted answer", status: "stopped" }),
+        message({ id: "a4", text: "Failed answer", status: "error", error: "Boom" }),
+      ]),
+    });
+    const articles = screen.getAllByLabelText("Droid message");
+    expect(articles).toHaveLength(4);
+    expect(articles[1]).toHaveClass("message--compact");
+    expect(articles[2]).not.toHaveClass("message--compact");
+    expect(articles[3]).not.toHaveClass("message--compact");
+    expect(screen.getByRole("status")).toHaveTextContent("Stopped");
+  });
+
   it("shows the drag overlay, accepts dropped files and clears the overlay", async () => {
     renderChat();
     const chat = screen.getByRole("region", { name: "Chat" });

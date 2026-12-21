@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Dash } from "./Dash";
-import { CheckIcon, CopyIcon, RetryIcon } from "./Icons";
+import { CheckIcon, CopyIcon, RetryIcon, StopIcon } from "./Icons";
 import { Markdown } from "./Markdown";
 import { copyTextToClipboard } from "../lib/chat/clipboard";
 import type { ChatAttachment, ChatMessage } from "../lib/chat/types";
@@ -130,13 +130,22 @@ export function MessageItem({ message, compact = false, onRetry }: MessageItemPr
           ) : null}
           {isStreaming && (
             <p className="message__streaming" aria-live="polite">
-              <span className="message__streaming-dash" aria-hidden="true">
-                <Dash size={26} feel="thinking" />
+              <span className="typing-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
               </span>
               <span>Droid is responding…</span>
             </p>
           )}
-          {message.status === "stopped" && <p className="message__status">Stopped</p>}
+          {message.status === "stopped" && (
+            <p className="message__status" role="status">
+              <span className="message__status-icon" aria-hidden="true">
+                <StopIcon size={13} />
+              </span>
+              <span>Stopped</span>
+            </p>
+          )}
           {isError && (
             <div className="message__error" role="alert">
               <p>{message.error ?? "This message failed."}</p>
