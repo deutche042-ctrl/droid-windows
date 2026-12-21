@@ -9,6 +9,7 @@ interface DashProps {
   interactive?: boolean;
   label?: string;
   onPoke?: () => void;
+  level?: () => number;
 }
 
 const COLORS = {
@@ -324,6 +325,7 @@ export function Dash({
   interactive = false,
   label,
   onPoke,
+  level,
 }: DashProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rigRef = useRef<DashRig | null>(null);
@@ -343,7 +345,12 @@ export function Dash({
       return;
     }
     rig.setFeelByName(feel);
-  }, [feel]);
+    if (level !== undefined) {
+      rig.setLevel(level);
+    } else {
+      rig.setLevel(() => 0);
+    }
+  }, [feel, level]);
 
   useEffect(() => {
     visibleRef.current = active;
