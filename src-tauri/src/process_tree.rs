@@ -99,6 +99,9 @@ mod windows_job {
     }
 
     unsafe impl Send for JobHandle {}
+    // A Job Object handle is immutable after creation and its Win32 operations
+    // are synchronized by the kernel, so shared reads/termination are safe.
+    unsafe impl Sync for JobHandle {}
 
     impl JobHandle {
         pub fn create() -> Result<Self, String> {

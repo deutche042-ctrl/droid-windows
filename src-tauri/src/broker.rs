@@ -559,7 +559,7 @@ fn execute_read_file(context: &BrokerContext, args: &Value) -> Result<Vec<Value>
     let metadata = fs::metadata(&path).map_err(|_| "Unable to inspect the file.".to_string())?;
     let mut file = fs::File::open(&path).map_err(|_| "Unable to open the file.".to_string())?;
     let mut bytes = Vec::new();
-    file.by_ref()
+    (&mut file)
         .take((MAX_READ_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "Unable to read the file.".to_string())?;
